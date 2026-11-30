@@ -385,6 +385,10 @@ void RTMesh::drawBVHLeaves(std::span<std::unique_ptr<Mesh>> bounding_boxes, uint
     shader_prog->setMat4("projection", cam.getProjectionMatrix().asPointer());
     bounding_boxes[index] = MeshUtils::GenerateLineCube(7);
 
+    // Leaves have their own color
+    vec3 color = vec3(1.0f, 1.0f, 0.0f);
+    shader_prog->setVec3("color", color.asPointer());
+
     for (int i = 0; i < bvh_nodes_.size(); i++) {
         if (bvh_nodes_[i].isLeaf() == true) {
             vec3 center = (bvh_nodes_[i].aabb_min + bvh_nodes_[i].aabb_max) * 0.5f;

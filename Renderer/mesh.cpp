@@ -60,9 +60,13 @@ void Mesh::draw(uint32 shape) {
     //glDrawArrays(GL_LINES, 0, 8);
 
     glBindVertexArray(0);
+
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    glLineWidth(1.0f);
 }
 
 Mesh::~Mesh() {
     glDeleteVertexArrays(1, &VAO_);
     glDeleteBuffers(1, &VBO_);
+    if (EBO_ != 0) glDeleteBuffers(1, &EBO_);
 }
