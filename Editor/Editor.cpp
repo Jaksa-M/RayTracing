@@ -40,6 +40,7 @@
 #include "texture_loader.h"
 #include "texture.h"
 #include <chrono>
+#include <bit> // std::bit_cast
 #include <algorithm> // std::find_if
 
 // Scenes
@@ -768,6 +769,29 @@ int main(int argc, char** argv) {
                 }
                 traversal_counted = true;
             }
+
+            // Screenshots, same as on CPU, but the image is read back from the GPU accumulation texture
+            bool save_screenshot = screenshot_button_pressed;
+            if (capturing_high_qual_screenshot && ++frames_captured >= frames_to_accumulate) {
+                save_screenshot = true;
+                switchToFastMode(trace_percentage, max_bounces);
+                capturing_high_qual_screenshot = false; // Release button
+            }
+            if (save_screenshot) {
+                glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT); // shader writes must be done before reading the texture
+                std::vector<float> accumulated(size_t(display_w) * display_h * 4);
+                glGetTextureImage(accumulated_tex, 0, GL_RGBA, GL_FLOAT, GLsizei(accumulated.size() * sizeof(float)), accumulated.data());
+
+                // rgb = sum of all samples, alpha = number of samples (stored as integer bits)
+                image_data_float.resize(size_t(display_w) * display_h);
+                for (size_t i = 0; i < image_data_float.size(); i++) {
+                    uint32 sample_count = std::bit_cast<uint32>(accumulated[i * 4 + 3]);
+                    float inv_count = sample_count > 0 ? 1.0f / sample_count : 0.0f;
+                    image_data_float[i] = vec3(accumulated[i * 4] * inv_count, accumulated[i * 4 + 1] * inv_count, accumulated[i * 4 + 2] * inv_count);
+                }
+                saveScreenshot(image_data_float, display_w, display_h, hdr);
+            }
+
             if (GLenum err = glGetError(); err != GL_NO_ERROR) {
                 std::cout << "GLerror: " << err;
             }
