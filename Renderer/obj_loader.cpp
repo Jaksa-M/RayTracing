@@ -249,17 +249,19 @@ bool ObjLoader::load(Context& context) {
                 vec3 v2(vertices[i2 * 3], vertices[i2 * 3 + 1], vertices[i2 * 3 + 2]);
             
                 // Compute the face normal
-                vec3 normal = unit_vector(cross(v1 - v0, v2 - v0));
-            
+                vec3 face_cross = cross(v1 - v0, v2 - v0);
+                if (face_cross.length_squared() == 0.0f) continue; // zero-area triangle has no normal (would be NaN)
+                vec3 normal = unit_vector(face_cross);
+
                 // Accumulate normals
                 temp_normals[i0] += normal;
                 temp_normals[i1] += normal;
                 temp_normals[i2] += normal;
             }
-            
-            // Normalize accumulated normals
+
+            // Normalize accumulated normals (zero stays zero, the material then uses the face normal)
             for (const vec3& n : temp_normals) {
-                vec3 normalized_n = unit_vector(n);
+                vec3 normalized_n = n.length_squared() > 0.0f ? unit_vector(n) : vec3(0.0f);
                 vertex_normals.push_back(normalized_n.x());
                 vertex_normals.push_back(normalized_n.y());
                 vertex_normals.push_back(normalized_n.z());

@@ -53,6 +53,10 @@ public:
 
         matrix3x3 local_to_world = rec.local_to_world_mat.convertTo3x3().invert().transpose();
         shading_normal = unit_vector(local_to_world * shading_normal); // transform shading_normal to world space
+        // A missing vertex normal (zero) gives NaN here, then the face normal is used instead
+        if (!(shading_normal.length_squared() > 0.5f)) shading_normal = rec.face_normal;
+        // Vertex normals can point away from the ray (back side of a wall), then the bounce would go through the wall
+        if (dot(shading_normal, rec.face_normal) < 0) shading_normal = -shading_normal;
 
         if (normal_map_tex_) { // Apply normal map if specified
             // Tangent and bitangent calculation
@@ -159,6 +163,10 @@ public:
 
         matrix3x3 local_to_world = rec.local_to_world_mat.convertTo3x3().invert().transpose();
         shading_normal = unit_vector(local_to_world * shading_normal); // transform shading_normal to world space
+        // A missing vertex normal (zero) gives NaN here, then the face normal is used instead
+        if (!(shading_normal.length_squared() > 0.5f)) shading_normal = rec.face_normal;
+        // Vertex normals can point away from the ray (back side of a wall), then the bounce would go through the wall
+        if (dot(shading_normal, rec.face_normal) < 0) shading_normal = -shading_normal;
 
         if (normal_map_tex_) { // Apply normal map if specified
             // Tangent and bitangent calculation
