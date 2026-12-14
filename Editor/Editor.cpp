@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
     // Benchmark: resolution must stay the same during measuring
     if (benchmark_config.enabled) glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
     int32 window_w = benchmark_config.enabled ? benchmark_config.width : 1340;
-    int32 window_h = benchmark_config.enabled ? benchmark_config.height : 1040;
+    int32 window_h = benchmark_config.enabled ? benchmark_config.height : 1064;
 
     // Create window with graphics context
     GLFWwindow* window = glfwCreateWindow(window_w, window_h, "Dear ImGui GLFW+OpenGL3 example", nullptr, nullptr);
@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
         chosen_technique_index = benchmark_config.technique;
         gui_settings->BVH_technique = benchmark_config.technique;
         gui_settings->bvh_width = benchmark_config.bvh_width;
+        gui_settings->max_leaf_triangles = benchmark_config.max_leaf_triangles;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -473,6 +474,15 @@ int main(int argc, char** argv) {
                     comp_shader = createComputeShader();
                     count_shader.reset();
                 }
+            }
+
+            // Max triangles in one BLAS leaf, changing it builds the BVH again
+            const char* leaf_sizes[] = {"1", "2", "4", "8", "16"};
+            int32 leaf_size_index = 0;
+            while (leaf_size_index < 4 && (1u << leaf_size_index) < gui_settings->max_leaf_triangles) leaf_size_index++;
+            if (ImGui::Combo("Max leaf triangles", &leaf_size_index, leaf_sizes, IM_ARRAYSIZE(leaf_sizes))) {
+                gui_settings->max_leaf_triangles = 1u << leaf_size_index;
+                active_scene->rebuildBVH();
             }
 
             int32 mesh_color_index = static_cast<int32>(chosen_mesh_color); // Convert enum class to int
