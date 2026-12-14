@@ -31,9 +31,9 @@ inline int findBestMatch(std::span<const TLASNode> tlas_nodes, const std::span<c
 }
 
 BVHBuilder::BVHBuilder(std::span<const float> vertices, std::span<uint32> indices,
-    std::span<const Triangle> triangles, std::span<uint32> triangle_indices, uint32 max_leaf_triangles):
+    std::span<const Triangle> triangles, std::span<uint32> triangle_indices, const BLASBuildSettings& settings):
     vertices_(vertices), indices_(indices), triangles_(triangles), triangle_indices_(triangle_indices),
-    max_leaf_triangles_(max_leaf_triangles) {}
+    settings_(settings) {}
 
 std::vector<BLASNode> BVHBuilder::buildBLAS() {
     uint32 N = static_cast<uint32>(indices_.size() / 3);
@@ -134,7 +134,7 @@ void BVHBuilder::subdivide(uint32 node_index) {
     BLASNode& node = blas_nodes_[node_index];
 
     // Node with few enough triangles stays a leaf
-    if (node.triangle_cnt <= max_leaf_triangles_) return;
+    if (node.triangle_cnt <= settings_.max_leaf_triangles) return;
 
     uint32* first = &triangle_indices_[node.first_triangle_index]; // triangles of this node
     uint32* last = first + node.triangle_cnt;
@@ -197,7 +197,7 @@ void BVHBuilder::subdivideSAH(uint32 node_index) {
     BLASNode& node = blas_nodes_[node_index];
 
     // Node with few enough triangles stays a leaf
-    if (node.triangle_cnt <= max_leaf_triangles_) return;
+    if (node.triangle_cnt <= settings_.max_leaf_triangles) return;
 
     // Determine split axis using SAH
     int32 best_axis = -1; // x = 0, y = 1, z = 2
@@ -205,12 +205,9 @@ void BVHBuilder::subdivideSAH(uint32 node_index) {
     float best_cost = float_max; // Maximum value for float, it is taken from math_constants.h file
     findBestSplitSAH(node, best_axis, best_pos, best_cost);
     if (best_axis == -1) return; // no split found (e.g. all centroids in the same point), the node stays a leaf
+    if (leafIsCheaper(node, best_cost)) return;
     int32 axis = best_axis;
     float splitPos = best_pos;
-
-    vec3 e = node.aabb_max - node.aabb_min; // extent of parent
-    float parent_area = e.x() * e.y() + e.y() * e.z() + e.z() * e.x();
-    float parentCost = node.triangle_cnt * parent_area;
 
     // split the box in halves
     uint32 i = node.first_triangle_index;
@@ -346,7 +343,7 @@ void BVHBuilder::subdivideBinnedSAH(uint32 node_index) {
     BLASNode& node = blas_nodes_[node_index];
 
     // Same leaf rule as SAH, so the two methods differ only in how the split is chosen
-    if (node.triangle_cnt <= max_leaf_triangles_) return;
+    if (node.triangle_cnt <= settings_.max_leaf_triangles) return;
 
     uint32* first = &triangle_indices_[node.first_triangle_index]; // triangles of this node
     uint32* last = first + node.triangle_cnt;
@@ -360,7 +357,9 @@ void BVHBuilder::subdivideBinnedSAH(uint32 node_index) {
 
     int32 axis = -1;
     uint32 split = 0; // bins 0..split-1 go to the left child, bins split..BIN_CNT-1 to the right
-    if (!findBestSplitBinnedSAH(std::span<const uint32>(first, last), centroid_min, centroid_max, axis, split)) return;
+    float split_cost = float_max;
+    if (!findBestSplitBinnedSAH(std::span<const uint32>(first, last), centroid_min, centroid_max, axis, split, split_cost)) return;
+    if (leafIsCheaper(node, split_cost)) return;
 
     // Move the triangles of the left bins to the front (we swap indices only, swapping whole Triangles wouldn't be efficient)
     float scale = binScale(centroid_max[axis] - centroid_min[axis]);
@@ -397,7 +396,7 @@ void BVHBuilder::subdivideBinnedSAH(uint32 node_index) {
 // Binned SAH: triangles are put into equal bins on every axis (no sorting) and only the planes between bins
 // are tested, with the same cost as full SAH. Returns false if no plane has triangles on both sides.
 bool BVHBuilder::findBestSplitBinnedSAH(std::span<const uint32> node_triangles, const vec3& centroid_min, const vec3& centroid_max,
-                                        int32& best_axis, uint32& best_split) {
+                                        int32& best_axis, uint32& best_split, float& best_cost) {
     constexpr uint32 BIN_CNT = BINNED_SAH_BIN_CNT;
     constexpr float lowest = std::numeric_limits<float>::lowest();
 
@@ -431,7 +430,7 @@ bool BVHBuilder::findBestSplitBinnedSAH(std::span<const uint32> node_triangles, 
         return extent.x() * extent.y() + extent.y() * extent.z() + extent.z() * extent.x();
     };
 
-    float best_cost = float_max;
+    best_cost = float_max;
     bool found = false;
     for (uint32 axis = 0; axis < 3; axis++) {
         if (scale[axis] == 0.0f) continue;
@@ -469,6 +468,18 @@ bool BVHBuilder::findBestSplitBinnedSAH(std::span<const uint32> node_triangles, 
         }
     }
     return found;
+}
+
+// split_cost is left area * left triangles + right area * right triangles (what the split search returns).
+// Both costs are multiplied by the node area, so nothing has to be divided.
+bool BVHBuilder::leafIsCheaper(const BLASNode& node, float split_cost) const {
+    if (!settings_.adaptive_leaves) return false;
+
+    vec3 e = node.aabb_max - node.aabb_min;
+    float area = e.x() * e.y() + e.y() * e.z() + e.z() * e.x();
+    float leaf_cost = node.triangle_cnt * area; // ray tests every triangle
+    float children_cost = settings_.traversal_cost * area + split_cost; // ray visits the node, then the children it hits
+    return leaf_cost <= children_cost;
 }
 
 void BVHBuilder::reorderIndices() {

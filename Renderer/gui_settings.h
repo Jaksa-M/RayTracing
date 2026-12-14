@@ -7,7 +7,9 @@ struct GUISettings {
     bool enable_BVH = true;
     BVHTechnique BVH_technique = BVHTechnique::SAH;
     uint32 bvh_width = 2;
-    uint32 max_leaf_triangles = 2; // a node with this many triangles or less is not split further
+    uint32 max_leaf_triangles = 2;
+    bool adaptive_leaves = false; // SAH and binned SAH also stop splitting when a leaf is cheaper
+    float sah_traversal_cost = 1.0f; // cost of visiting a node, compared to testing one triangle
     MeshColor mesh_color = MeshColor::MATERIAL;
     int32 selected_option = -1;
     float trace_percentage = 0.1f;

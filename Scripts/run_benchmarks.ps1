@@ -5,6 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Repeats 10 -Devices gpu -Scenes crytek_sponza
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Widths 2,4
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -LeafSizes 1,2,4,8,16
+#   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -AdaptiveLeaves off,on -TraversalCosts 0.125,0.5,1,2
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -DryRun
 param(
     [int]$Repeats = 5,
@@ -17,6 +18,8 @@ param(
     [string[]]$Devices = @("cpu", "gpu"),
     [string[]]$Widths = @("2", "4", "8"), # children per BLAS node
     [string[]]$LeafSizes = @("2"), # max triangles in one BLAS leaf
+    [string[]]$AdaptiveLeaves = @("off"), # "on" stops SAH splitting when a leaf is cheaper (midpoint runs only with "off")
+    [string[]]$TraversalCosts = @("1"),   # SAH node costs used with adaptive leaves "on", "off" always runs with 1
     [string[]]$Scenes = @(),   # names from the $scene_list below, empty means all
     [int]$MaxAttempts = 3,     # a failed run (crash, error) is started again, at most this many times in total
     [int]$TimeoutMinutes = 30, # a run that takes longer is stopped and counts as failed
@@ -39,6 +42,8 @@ $Methods = @($Methods -split ",")
 $Devices = @($Devices -split ",")
 $Widths = @($Widths -split ",")
 $LeafSizes = @($LeafSizes -split ",")
+$AdaptiveLeaves = @($AdaptiveLeaves -split ",")
+$TraversalCosts = @($TraversalCosts -split ",")
 $Scenes = @($Scenes -split "," | Where-Object { $_ -ne "" })
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -56,6 +61,15 @@ foreach ($m in $Methods) { if ($m -notin @("midpoint", "sah", "binned_sah")) { $
 foreach ($d in $Devices) { if ($d -notin @("cpu", "gpu")) { $problems += "Unknown device '$d' (cpu, gpu)" } }
 foreach ($w in $Widths) { if ($w -notin @("2", "4", "8")) { $problems += "Unknown BVH width '$w' (2, 4, 8)" } }
 foreach ($l in $LeafSizes) { if ($l -notmatch "^[1-9][0-9]*$") { $problems += "Wrong leaf size '$l' (whole number, at least 1)" } }
+foreach ($a in $AdaptiveLeaves) { if ($a -notin @("off", "on")) { $problems += "Unknown adaptive leaves value '$a' (off, on)" } }
+foreach ($c in $TraversalCosts) { if ($c -notmatch "^[0-9]+(\.[0-9]+)?$") { $problems += "Wrong traversal cost '$c' (number like 0.5)" } }
+
+# Leaf rules: "off" once with node cost 1, "on" once for every node cost
+$leaf_rules = @()
+foreach ($a in $AdaptiveLeaves) {
+    if ($a -eq "off") { $leaf_rules += [pscustomobject]@{ Adaptive = "off"; Cost = "1" } }
+    else { foreach ($c in $TraversalCosts) { $leaf_rules += [pscustomobject]@{ Adaptive = "on"; Cost = $c } } }
+}
 
 $selected_scenes = @($scene_list | Where-Object { $Scenes.Count -eq 0 -or $_.Name -in $Scenes })
 foreach ($s in $Scenes) { if ($s -notin $scene_list.Name) { $problems += "Unknown scene '$s' (" + ($scene_list.Name -join ", ") + ")" } }
@@ -93,8 +107,12 @@ for ($r = 1; $r -le $Repeats; $r++) {
             foreach ($device in $Devices) {
                 foreach ($bvh_width in $Widths) {
                     foreach ($leaf_size in $LeafSizes) {
-                        foreach ($view in $views) {
-                            $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width; Leaf = $leaf_size; View = $view }
+                        foreach ($rule in $leaf_rules) {
+                            if ($method -eq "midpoint" -and $rule.Adaptive -eq "on") { continue } # midpoint has no adaptive leaves
+                            foreach ($view in $views) {
+                                $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width;
+                                                            Leaf = $leaf_size; Adaptive = $rule.Adaptive; Cost = $rule.Cost; View = $view }
+                            }
                         }
                     }
                 }
@@ -105,7 +123,8 @@ for ($r = 1; $r -le $Repeats; $r++) {
 
 function Get-RunLabel($run) {
     $view_name = if ($run.View -eq "") { "initial" } else { $run.View }
-    return "{0} {1} {2} bvh{3} leaf{4} {5} repeat {6}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $view_name, $run.Repeat
+    $adaptive = if ($run.Adaptive -eq "on") { " adaptive cost$($run.Cost)" } else { "" }
+    return "{0} {1} {2} bvh{3} leaf{4}{5} {6} repeat {7}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive, $view_name, $run.Repeat
 }
 
 Write-Host "Benchmark: $($runs.Count) runs, $Frames frames (+$Warmup warmup), ${Width}x${Height}, $Bounces bounces"
@@ -130,7 +149,8 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
     $label = Get-RunLabel $run
 
     $arguments = "--benchmark --obj `"$($run.Scene.Obj)`" --scale $($run.Scene.Scale.ToString($invariant))" +
-                 " --method $($run.Method) --device $($run.Device) --bvh-width $($run.Width) --max-leaf $($run.Leaf) --width $Width --height $Height --bounces $Bounces" +
+                 " --method $($run.Method) --device $($run.Device) --bvh-width $($run.Width) --width $Width --height $Height --bounces $Bounces" +
+                 " --max-leaf $($run.Leaf) --adaptive-leaves $($run.Adaptive) --traversal-cost $($run.Cost)" +
                  " --warmup $Warmup --frames $Frames --out `"$Out`""
     if ($run.View -ne "") { $arguments += " --view `"$($run.View)`"" }
 
