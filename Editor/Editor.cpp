@@ -104,7 +104,7 @@ int main(int argc, char** argv) {
     // Benchmark: resolution must stay the same during measuring
     if (benchmark_config.enabled) glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
     int32 window_w = benchmark_config.enabled ? benchmark_config.width : 1340;
-    int32 window_h = benchmark_config.enabled ? benchmark_config.height : 1064;
+    int32 window_h = benchmark_config.enabled ? benchmark_config.height : 1088;
 
     // Create window with graphics context
     GLFWwindow* window = glfwCreateWindow(window_w, window_h, "Dear ImGui GLFW+OpenGL3 example", nullptr, nullptr);
@@ -195,6 +195,8 @@ int main(int argc, char** argv) {
         gui_settings->BVH_technique = benchmark_config.technique;
         gui_settings->bvh_width = benchmark_config.bvh_width;
         gui_settings->max_leaf_triangles = benchmark_config.max_leaf_triangles;
+        gui_settings->adaptive_leaves = benchmark_config.adaptive_leaves;
+        gui_settings->sah_traversal_cost = benchmark_config.traversal_cost;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -484,6 +486,20 @@ int main(int argc, char** argv) {
                 gui_settings->max_leaf_triangles = 1u << leaf_size_index;
                 active_scene->rebuildBVH();
             }
+
+            // SAH node cost (testing a triangle costs 1) and adaptive leaves, changing them builds the BVH again
+            const float node_costs[] = {0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f};
+            const char* node_cost_names[] = {"0.125", "0.25", "0.5", "1", "2", "4"};
+            int32 node_cost_index = -1; // -1 shows an empty combo, for a value given from command line
+            for (int32 i = 0; i < IM_ARRAYSIZE(node_costs); i++) {
+                if (node_costs[i] == gui_settings->sah_traversal_cost) node_cost_index = i;
+            }
+            ImGui::SetNextItemWidth(80);
+            bool node_cost_changed = ImGui::Combo("SAH node cost", &node_cost_index, node_cost_names, IM_ARRAYSIZE(node_cost_names));
+            if (node_cost_changed) gui_settings->sah_traversal_cost = node_costs[node_cost_index];
+            ImGui::SameLine();
+            bool adaptive_changed = ImGui::Checkbox("Adaptive leaves", &gui_settings->adaptive_leaves);
+            if (node_cost_changed || adaptive_changed) active_scene->rebuildBVH();
 
             int32 mesh_color_index = static_cast<int32>(chosen_mesh_color); // Convert enum class to int
             ImGui::Combo("Mesh color", &mesh_color_index, mesh_colors, IM_ARRAYSIZE(mesh_colors));

@@ -8,13 +8,10 @@
 #include <iostream>
 #include <chrono>
 
-// Costs used by the SAH cost metric (relative to each other)
-constexpr double SAH_COST_TRAVERSAL = 1.0; // visiting one inner node
-constexpr double SAH_COST_TRIANGLE = 1.0;  // testing one triangle
-
 // How much work a random ray needs in this tree (lower is better).
 // Bigger nodes are hit more often, so each node counts by its area compared to the root.
-static double sahCost(const std::vector<BLASNode>& nodes) {
+// Testing one triangle costs 1, visiting one inner node costs traversal_cost.
+static double sahCost(const std::vector<BLASNode>& nodes, double traversal_cost) {
     auto area = [](const BLASNode& node) {
         vec3 extent = node.aabb_max - node.aabb_min;
         return double(extent.x()) * extent.y() + double(extent.y()) * extent.z() + double(extent.z()) * extent.x();
@@ -25,8 +22,8 @@ static double sahCost(const std::vector<BLASNode>& nodes) {
     double cost = 0.0;
     for (const BLASNode& node : nodes) {
         double probability = area(node) / root_area;
-        if (node.isLeaf()) cost += probability * node.triangle_cnt * SAH_COST_TRIANGLE;
-        else cost += probability * SAH_COST_TRAVERSAL;
+        if (node.isLeaf()) cost += probability * node.triangle_cnt;
+        else cost += probability * traversal_cost;
     }
     return cost;
 }
@@ -160,7 +157,11 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
 
         transformToTriangles(vertices, indices, triangles, triangle_indices);
 
-        BVHBuilder bvh_builder(vertices, indices, triangles, triangle_indices, settings_->max_leaf_triangles);
+        BLASBuildSettings build_settings;
+        build_settings.max_leaf_triangles = settings_->max_leaf_triangles;
+        build_settings.adaptive_leaves = settings_->adaptive_leaves;
+        build_settings.traversal_cost = settings_->sah_traversal_cost;
+        BVHBuilder bvh_builder(vertices, indices, triangles, triangle_indices, build_settings);
 
         auto start_time = std::chrono::steady_clock::now();
         switch (settings_->BVH_technique) {
@@ -189,7 +190,7 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
         blas_stats_.blas_cnt++;
         blas_stats_.node_cnt += nodes.size();
         blas_stats_.max_depth = std::max(blas_stats_.max_depth, depth);
-        blas_stats_.sah_cost_sum += sahCost(nodes);
+        blas_stats_.sah_cost_sum += sahCost(nodes, settings_->sah_traversal_cost);
         for (const BLASNode& node : nodes) {
             if (node.isLeaf()) {
                 blas_stats_.leaf_cnt++;

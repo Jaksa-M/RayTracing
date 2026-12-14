@@ -11,6 +11,13 @@ class Hittable;
 // How many equal parts (bins) the centroid range of a node is divided into on every axis
 constexpr uint32 BINNED_SAH_BIN_CNT = 16;
 
+// Settings of one BLAS build
+struct BLASBuildSettings {
+    uint32 max_leaf_triangles = 2; // nodes with this many triangles or less are always leaves
+    bool adaptive_leaves = false;  // SAH and binned SAH: a bigger node also stays a leaf when a leaf is cheaper than a split
+    float traversal_cost = 1.0f;   // cost of visiting a node, compared to testing one triangle (cost 1)
+};
+
 struct Triangle {
     point3 v0, v1, v2; // Triangle vertices
     vec3 n0, n1, n2;   // Normal of every vertex of this triangle
@@ -21,7 +28,7 @@ class BVHBuilder {
 public:
     BVHBuilder() {};
     BVHBuilder(std::span<const float> vertices, std::span<uint32> indices, std::span<const Triangle> triangles,
-        std::span<uint32> triangle_indices, uint32 max_leaf_triangles);
+        std::span<uint32> triangle_indices, const BLASBuildSettings& settings);
 
     std::vector<BLASNode> buildBLAS();
     std::vector<BLASNode> buildBLASSAH();
@@ -40,11 +47,12 @@ private:
     std::span<uint32> triangle_indices_; // in order not to swap whole triangles, we will just swap these indices
 
     uint32 nodes_used_ = 1;
-    uint32 max_leaf_triangles_ = 2; // nodes with this many triangles or less become leaves
+    BLASBuildSettings settings_;
 
     void findBestSplitSAH(const BLASNode& node, int32& best_axis, float& best_pos, float& best_cost);
     bool findBestSplitBinnedSAH(std::span<const uint32> node_triangles, const vec3& centroid_min, const vec3& centroid_max,
-                                int32& best_axis, uint32& best_split);
+                                int32& best_axis, uint32& best_split, float& best_cost);
+    bool leafIsCheaper(const BLASNode& node, float split_cost) const; // adaptive leaves rule of SAH and binned SAH
     void reorderIndices(); // Because triangle_indices are getting swapped during BVH building, indices will have to swap also
 
 
