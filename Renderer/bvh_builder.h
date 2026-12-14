@@ -21,7 +21,7 @@ class BVHBuilder {
 public:
     BVHBuilder() {};
     BVHBuilder(std::span<const float> vertices, std::span<uint32> indices, std::span<const Triangle> triangles,
-        std::span<uint32> triangle_indices);
+        std::span<uint32> triangle_indices, uint32 max_leaf_triangles);
 
     std::vector<BLASNode> buildBLAS();
     std::vector<BLASNode> buildBLASSAH();
@@ -40,6 +40,7 @@ private:
     std::span<uint32> triangle_indices_; // in order not to swap whole triangles, we will just swap these indices
 
     uint32 nodes_used_ = 1;
+    uint32 max_leaf_triangles_ = 2; // nodes with this many triangles or less become leaves
 
     void findBestSplitSAH(const BLASNode& node, int32& best_axis, float& best_pos, float& best_cost);
     bool findBestSplitBinnedSAH(std::span<const uint32> node_triangles, const vec3& centroid_min, const vec3& centroid_max,

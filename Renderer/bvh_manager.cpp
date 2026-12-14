@@ -59,7 +59,7 @@ static uint32 collapseNode(const std::vector<BLASNode>& nodes, uint32 bin_index,
     uint32 child_cnt = 0;
     const BLASNode& node = nodes[bin_index];
     if (node.isLeaf()) {
-        children[child_cnt++] = bin_index; // only when the root is a leaf (mesh with 2 or less triangles)
+        children[child_cnt++] = bin_index; // only when the root is a leaf (mesh with very few triangles)
     } else {
         children[child_cnt++] = node.left_child;
         children[child_cnt++] = node.right_child;
@@ -160,7 +160,7 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
 
         transformToTriangles(vertices, indices, triangles, triangle_indices);
 
-        BVHBuilder bvh_builder(vertices, indices, triangles, triangle_indices);
+        BVHBuilder bvh_builder(vertices, indices, triangles, triangle_indices, settings_->max_leaf_triangles);
 
         auto start_time = std::chrono::steady_clock::now();
         switch (settings_->BVH_technique) {

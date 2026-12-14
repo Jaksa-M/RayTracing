@@ -31,8 +31,9 @@ inline int findBestMatch(std::span<const TLASNode> tlas_nodes, const std::span<c
 }
 
 BVHBuilder::BVHBuilder(std::span<const float> vertices, std::span<uint32> indices,
-    std::span<const Triangle> triangles, std::span<uint32> triangle_indices):
-    vertices_(vertices), indices_(indices), triangles_(triangles), triangle_indices_(triangle_indices) {}
+    std::span<const Triangle> triangles, std::span<uint32> triangle_indices, uint32 max_leaf_triangles):
+    vertices_(vertices), indices_(indices), triangles_(triangles), triangle_indices_(triangle_indices),
+    max_leaf_triangles_(max_leaf_triangles) {}
 
 std::vector<BLASNode> BVHBuilder::buildBLAS() {
     uint32 N = static_cast<uint32>(indices_.size() / 3);
@@ -132,9 +133,8 @@ void BVHBuilder::subdivide(uint32 node_index) {
     // Midpoint split: halve the longest axis of the centroid bounds, so both children get at least one triangle.
     BLASNode& node = blas_nodes_[node_index];
 
-    // Decided to return if node contains 2 or less triangles. The reason for that is because 2 triangles can be aligned with splitting axis
-    // and we can't split it into 2 non empty halves. This is still not 100% safe.
-    if (node.triangle_cnt <= 2) return;
+    // Node with few enough triangles stays a leaf
+    if (node.triangle_cnt <= max_leaf_triangles_) return;
 
     uint32* first = &triangle_indices_[node.first_triangle_index]; // triangles of this node
     uint32* last = first + node.triangle_cnt;
@@ -196,9 +196,8 @@ void BVHBuilder::subdivideSAH(uint32 node_index) {
     // Current split method: split along longest axis
     BLASNode& node = blas_nodes_[node_index];
 
-    // Decided to return if node contains 2 or less triangles. The reason for that is because 2 triangles can be aligned with splitting axis
-    // and we can't split it into 2 non empty halves. This is still not 100% safe.
-    if (node.triangle_cnt <= 2) return;
+    // Node with few enough triangles stays a leaf
+    if (node.triangle_cnt <= max_leaf_triangles_) return;
 
     // Determine split axis using SAH
     int32 best_axis = -1; // x = 0, y = 1, z = 2
@@ -347,7 +346,7 @@ void BVHBuilder::subdivideBinnedSAH(uint32 node_index) {
     BLASNode& node = blas_nodes_[node_index];
 
     // Same leaf rule as SAH, so the two methods differ only in how the split is chosen
-    if (node.triangle_cnt <= 2) return;
+    if (node.triangle_cnt <= max_leaf_triangles_) return;
 
     uint32* first = &triangle_indices_[node.first_triangle_index]; // triangles of this node
     uint32* last = first + node.triangle_cnt;
