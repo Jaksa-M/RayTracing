@@ -57,15 +57,20 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
             const uint16_t right = (node.left_right >> 16) & 0xFFFF;
 
             // Compute distances for both children
-            float dist_left, dist_right;
+            float dist_left, dist_right, exit_left, exit_right;
             bool hit_left, hit_right;
             slabTestTwoTLASNodes<posX, posY, posZ>(ori, inv_dir, rox, roy, roz, tlas[left].aabb_min, tlas[left].aabb_max, tlas[right].aabb_min,
-                                                       tlas[right].aabb_max, closest_so_far, hit_left, dist_left, hit_right, dist_right);
+                                                       tlas[right].aabb_max, closest_so_far, hit_left, dist_left, hit_right, dist_right,
+                                                       exit_left, exit_right);
 
             if (hit_left && hit_right) {
                 if constexpr (nearest_first) {
-                    stack[stack_ptr++] = (dist_left < dist_right) ? right : left;
-                    stack[stack_ptr++] = (dist_left < dist_right) ? left : right;
+                    // A ray that starts inside both boxes can't tell which is nearer by entry,
+                    // so the box it leaves first goes first (mesh boxes overlap a lot)
+                    bool inside_both = dist_left <= 0.0f && dist_right <= 0.0f;
+                    bool left_first = inside_both ? exit_left < exit_right : dist_left < dist_right;
+                    stack[stack_ptr++] = left_first ? right : left;
+                    stack[stack_ptr++] = left_first ? left : right;
                 } else {
                     stack[stack_ptr++] = right;
                     stack[stack_ptr++] = left;

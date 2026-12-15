@@ -109,7 +109,7 @@ __forceinline void slabTestTwoNodes(const vec3& dir_inv, float t, const vec3& no
 template <bool posX, bool posY, bool posZ>
 inline void slabTestTwoTLASNodes(const vec3& ray_origin, const vec3& inv_dir, float rox, float roy, float roz, const vec3& bmin_left, const vec3& bmax_left,
                                      const vec3& bmin_right, const vec3& bmax_right, float tMax, bool& hit_left, float& dist_left, bool& hit_right,
-                                     float& dist_right) { // used for TLAS
+                                     float& dist_right, float& exit_left, float& exit_right) { // used for TLAS
     { // Left child
         // For X axis: choose min or max depending on ray sign (posX template param)
         // If ray is going positive (posX = true), the entry plane is bmin.x, else it’s bmax.x
@@ -129,6 +129,7 @@ inline void slabTestTwoTLASNodes(const vec3& ray_origin, const vec3& inv_dir, fl
 
         hit_left = (tmax >= tmin) && (tmin < tMax) && (tmax > 0.0f);
         dist_left = hit_left ? tmin : std::numeric_limits<float>::infinity();
+        exit_left = tmax;
     }
 
     { // Right child
@@ -146,6 +147,7 @@ inline void slabTestTwoTLASNodes(const vec3& ray_origin, const vec3& inv_dir, fl
 
         hit_right = (tmax >= tmin) && (tmin < tMax) && (tmax > 0.0f);
         dist_right = hit_right ? tmin : std::numeric_limits<float>::infinity();
+        exit_right = tmax;
     }
 }
 
