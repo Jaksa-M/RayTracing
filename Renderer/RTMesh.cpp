@@ -241,8 +241,12 @@ bool RTMesh::hit_BVH(const ray& r, interval ray_t, HitRecord& rec) const {
     ray_t.max = (local_max > local_min) ? local_max : local_min;
     //ray_t = {0, std::numeric_limits<float>::max()};  // this ray_t is for local bounds checking
 
+    // Start from the closest hit found so far in other meshes, so boxes behind it are skipped.
+    // Capped at float_max, because a missed triangle returns t = float_max and must never count as a hit
+    float start_t = (ray_t.max < float_max) ? ray_t.max : float_max;
     IntersectResult intersect_result;
-    float closest_hit_t = std::numeric_limits<float>::max();
+    intersect_result.t = start_t;
+    float closest_hit_t = start_t;
 
     bool nearest_first = context_.settings->nearest_first;
     switch (context_.settings->bvh_width) {
@@ -259,7 +263,8 @@ bool RTMesh::hit_BVH(const ray& r, interval ray_t, HitRecord& rec) const {
         break;
     }
 
-    if (closest_hit_t != std::numeric_limits<float>::max()) {
+    bool found_hit = intersect_result.closest_tri_index != ~0u; // set only when a triangle was hit
+    if (found_hit) {
         rec.mat = mat_;
 
         uint32 i0 = res_mesh_info_.indices[intersect_result.closest_tri_index];
@@ -286,7 +291,7 @@ bool RTMesh::hit_BVH(const ray& r, interval ray_t, HitRecord& rec) const {
         rec.local_to_world_mat = local_to_world_mat_;
     }
 
-    return closest_hit_t != float_max;
+    return found_hit;
 }
 
 bool RTMesh::hit(const ray& r, interval ray_t, HitRecord& rec) const {
