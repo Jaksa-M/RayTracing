@@ -11,7 +11,7 @@
 
 static void printBenchmarkUsage() {
     std::cerr << "Usage: Editor.exe --benchmark --obj <file.obj> [--scale 1] [--method midpoint|sah|binned_sah] [--device cpu|gpu]\n"
-                 "                  [--bvh-width 2|4|8] [--max-leaf 2] [--adaptive-leaves off|on] [--traversal-cost 1]\n"
+                 "                  [--bvh-width 2|4|8] [--max-leaf 2] [--adaptive-leaves off|on] [--traversal-cost 1] [--nearest-first on|off]\n"
                  "                  [--view <camera preset>] [--width 1024] [--height 768] [--bounces 3] [--spp 1]\n"
                  "                  [--warmup 10] [--frames 100] [--out ../Benchmarks/results.csv]\n";
 }
@@ -67,6 +67,11 @@ bool parseBenchmarkArgs(int argc, char** argv, BenchmarkConfig& config) {
             else if (arg == "--traversal-cost") {
                 config.traversal_cost = std::stof(value);
                 if (!(config.traversal_cost >= 0.0f)) throw std::invalid_argument("traversal cost can't be negative");
+            }
+            else if (arg == "--nearest-first") {
+                if (value == "on") config.nearest_first = true;
+                else if (value == "off") config.nearest_first = false;
+                else throw std::invalid_argument("nearest first must be on or off");
             }
             else if (arg == "--device") {
                 if (value == "cpu") config.use_gpu = false;
@@ -149,7 +154,7 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
     bool write_header = !std::filesystem::exists(path) || std::filesystem::file_size(path) == 0;
 
-    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,device,view,width,height,bounces,spp,warmup_frames,frames,"
+    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,nearest_first,device,view,width,height,bounces,spp,warmup_frames,frames,"
                                "build_time_ms,blas_count,nodes,leaves,size_mb_cpu,size_mb_gpu,max_depth,avg_leaf_triangles,sah_cost,"
                                "wide_nodes,wide_avg_children,wide_max_depth,wide_size_mb_cpu,wide_size_mb_gpu,collapse_ms,"
                                "render_ms_avg,render_ms_median,render_ms_min,render_ms_max,render_ms_stddev,frame_ms_avg,"
@@ -206,6 +211,7 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << config_.max_leaf_triangles << ","
          << (config_.adaptive_leaves ? "on" : "off") << ","
          << config_.traversal_cost << ","
+         << (config_.nearest_first ? "on" : "off") << ","
          << (config_.use_gpu ? "gpu" : "cpu") << ","
          << (config_.view.empty() ? "initial" : config_.view) << ","
          << width << "," << height << ","

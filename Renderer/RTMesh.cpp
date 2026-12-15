@@ -13,7 +13,7 @@
 #include "intersection_utility.h"
 #include "vec3.h"
 
-template <bool posX, bool posY, bool posZ>
+template <bool nearest_first, bool posX, bool posY, bool posZ>
 void templatedIntersectBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, const uint32 node_idx, float& closest_hit_t,
                            std::span<const BLASNode> bvh_nodes, const ResolvedMeshInfo& res_mesh_info) { // version without cost
     const uint32 MAX_STACK_SIZE = BLAS_TRAVERSAL_STACK_SIZE;
@@ -71,11 +71,13 @@ void templatedIntersectBLAS(const ray& r, interval ray_t, IntersectResult& inter
         bool right_check = dist_right < intersect_result.t;
 
         // Sort children based on distance to prioritize closer node
-        if (dist_right < dist_left) {
-            std::swap(node_left, node_right);
-            std::swap(left_check, right_check);
-            std::swap(dist_left, dist_right);
-            std::swap(left_child, right_child);
+        if constexpr (nearest_first) {
+            if (dist_right < dist_left) {
+                std::swap(node_left, node_right);
+                std::swap(left_check, right_check);
+                std::swap(dist_left, dist_right);
+                std::swap(left_child, right_child);
+            }
         }
 
         if (right_check && dist_right < closest_hit_t && stack_top < MAX_STACK_SIZE) {
@@ -124,8 +126,8 @@ static void intersectLeafTriangles(const ray& r, interval ray_t, uint32 first_tr
     }
 }
 
-// Wide BLAS (BVH4/BVH8) traversal: hit children are visited nearest first
-template <uint32 N, bool posX, bool posY, bool posZ>
+// Wide BLAS (BVH4/BVH8) traversal: hit children are visited nearest first (or in slot order without nearest_first)
+template <uint32 N, bool nearest_first, bool posX, bool posY, bool posZ>
 static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
                                        std::span<const WideBLASNode<N>> nodes, const ResolvedMeshInfo& res_mesh_info) {
     // Every level can leave at most N - 1 children waiting on the stack
@@ -157,10 +159,12 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
             if (dist >= closest_hit_t) continue; // missed, or farther than the closest hit so far
 
             uint32 j = hit_cnt++;
-            while (j > 0 && hit_dist[j - 1] > dist) {
-                hit_dist[j] = hit_dist[j - 1];
-                hit_slot[j] = hit_slot[j - 1];
-                j--;
+            if constexpr (nearest_first) {
+                while (j > 0 && hit_dist[j - 1] > dist) {
+                    hit_dist[j] = hit_dist[j - 1];
+                    hit_slot[j] = hit_slot[j - 1];
+                    j--;
+                }
             }
             hit_dist[j] = dist;
             hit_slot[j] = i;
@@ -185,19 +189,36 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
 }
 
 // Picks the traversal for the ray direction signs
-template <uint32 N>
+template <uint32 N, bool nearest_first>
 static void intersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
                               std::span<const WideBLASNode<N>> nodes, const ResolvedMeshInfo& res_mesh_info) {
     uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
     switch (octant) {
-    case 0: return templatedIntersectWideBLAS<N, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 1: return templatedIntersectWideBLAS<N, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 2: return templatedIntersectWideBLAS<N, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 3: return templatedIntersectWideBLAS<N, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 4: return templatedIntersectWideBLAS<N, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 5: return templatedIntersectWideBLAS<N, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 6: return templatedIntersectWideBLAS<N, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    default: return templatedIntersectWideBLAS<N, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 0: return templatedIntersectWideBLAS<N, nearest_first, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 1: return templatedIntersectWideBLAS<N, nearest_first, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 2: return templatedIntersectWideBLAS<N, nearest_first, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 3: return templatedIntersectWideBLAS<N, nearest_first, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 4: return templatedIntersectWideBLAS<N, nearest_first, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 5: return templatedIntersectWideBLAS<N, nearest_first, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 6: return templatedIntersectWideBLAS<N, nearest_first, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    default: return templatedIntersectWideBLAS<N, nearest_first, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    }
+}
+
+// Same for the binary BLAS
+template <bool nearest_first>
+static void intersectBinaryBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, uint32 node_idx, float& closest_hit_t,
+                                std::span<const BLASNode> nodes, const ResolvedMeshInfo& res_mesh_info) {
+    uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
+    switch (octant) {
+    case 0: return templatedIntersectBLAS<nearest_first, false, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 1: return templatedIntersectBLAS<nearest_first, false, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 2: return templatedIntersectBLAS<nearest_first, false, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 3: return templatedIntersectBLAS<nearest_first, false, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 4: return templatedIntersectBLAS<nearest_first, true, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 5: return templatedIntersectBLAS<nearest_first, true, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 6: return templatedIntersectBLAS<nearest_first, true, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    default: return templatedIntersectBLAS<nearest_first, true, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
     }
 }
 
@@ -223,12 +244,15 @@ bool RTMesh::hit_BVH(const ray& r, interval ray_t, HitRecord& rec) const {
     IntersectResult intersect_result;
     float closest_hit_t = std::numeric_limits<float>::max();
 
+    bool nearest_first = context_.settings->nearest_first;
     switch (context_.settings->bvh_width) {
     case 4:
-        intersectWideBLAS<4>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_);
+        if (nearest_first) intersectWideBLAS<4, true>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_);
+        else intersectWideBLAS<4, false>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_);
         break;
     case 8:
-        intersectWideBLAS<8>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_);
+        if (nearest_first) intersectWideBLAS<8, true>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_);
+        else intersectWideBLAS<8, false>(changed_ray, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_);
         break;
     default:
         intersectBLAS(changed_ray, ray_t, intersect_result, 0, closest_hit_t);
@@ -431,35 +455,8 @@ uint32 RTMesh::getTriangleCount() const {
 void RTMesh::intersectBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, const uint32 nodeIdx,
                                   float& closest_hit_t) const
 {
-    bool posX = r.direction().x() >= 0;
-    bool posY = r.direction().y() >= 0;
-    bool posZ = r.direction().z() >= 0;
-
-    if (posX) {
-        if (posY) {
-            if (posZ)
-                return templatedIntersectBLAS<true, true, true>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-            else
-                return templatedIntersectBLAS<true, true, false>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-        } else {
-            if (posZ)
-                return templatedIntersectBLAS<true, false, true>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-            else
-                return templatedIntersectBLAS<true, false, false>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-        }
-    } else {
-        if (posY) {
-            if (posZ)
-                return templatedIntersectBLAS<false, true, true>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-            else
-                return templatedIntersectBLAS<false, true, false>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-        } else {
-            if (posZ)
-                return templatedIntersectBLAS<false, false, true>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-            else
-                return templatedIntersectBLAS<false, false, false>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
-        }
-    }
+    if (context_.settings->nearest_first) intersectBinaryBLAS<true>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
+    else intersectBinaryBLAS<false>(r, ray_t, intersect_result, nodeIdx, closest_hit_t, bvh_nodes_, res_mesh_info_);
 }
 
 void RTMesh::getWorldBoundingBox(vec3& aabb_min, vec3& aabb_max) {
