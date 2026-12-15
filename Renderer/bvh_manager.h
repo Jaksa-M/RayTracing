@@ -28,6 +28,7 @@ public:
 	std::span<const WideBLASNode<8>> getBLAS8Nodes(MeshHandle mesh_handle) const;
 	std::span<const TLASNode> getTLASNodes() const;
 
+	const GUISettings* getSettings() const { return settings_; }
 	const BLASStats& getBLASStats() const;
 	void resetBLASStats(); // called before a scene load or a BVH rebuild, so stats describe only the current BVH
 	void clear(); // removes all BLASes and the TLAS (when the scene is changed)

@@ -7,6 +7,7 @@
 #include <memory>
 
 class BVHManager;
+struct GUISettings;
 
 class HittableListCustomBVH : public HittableList {
 public:
@@ -21,6 +22,7 @@ public:
 
 private:
     std::span<const TLASNode> tlas_;
+    const GUISettings* settings_ = nullptr; // set by buildTLAS, used for the nearest-first setting
 };
 
 #endif

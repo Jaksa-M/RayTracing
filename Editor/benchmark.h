@@ -18,6 +18,7 @@ struct BenchmarkConfig {
     uint32 max_leaf_triangles = 2;
     bool adaptive_leaves = false;
     float traversal_cost = 1.0f; // SAH node cost, testing a triangle costs 1
+    bool nearest_first = true;
     bool use_gpu = false;
     std::string view; // name of a camera preset, empty means the initial camera of the scene
     uint32 width = 1024;

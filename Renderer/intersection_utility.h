@@ -86,8 +86,8 @@ inline bool intersectAABB(const vec3& ray_origin, const vec3& inv_dir, float rox
 }
 
 template <bool posX, bool posY, bool posZ>
-inline void slabTestTwoNodes(const vec3& dir_inv, float t, const vec3& node1_min, const vec3& node1_max, const vec3& node2_min, const vec3& node2_max,
-                             float rox, float roy, float roz, float& d1, float& d2) {
+__forceinline void slabTestTwoNodes(const vec3& dir_inv, float t, const vec3& node1_min, const vec3& node1_max, const vec3& node2_min, const vec3& node2_max,
+                                    float rox, float roy, float roz, float& d1, float& d2) {
     auto slabTest = [&](const vec3& aabb_min, const vec3& aabb_max, float& dist) {
         float tx_min = ((posX ? aabb_min.x() : aabb_max.x()) * dir_inv.x()) - rox;
         float tx_max = ((posX ? aabb_max.x() : aabb_min.x()) * dir_inv.x()) - rox;

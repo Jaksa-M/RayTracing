@@ -4,11 +4,12 @@
 #include <vector>
 #include "bvh_manager.h"
 #include "intersection_utility.h"
-#include "bvh_manager.h"
+#include "gui_settings.h"
 
 #define DEBUG_BLAS 0
 
-template <bool posX, bool posY, bool posZ>
+// nearest_first: the nearer child is visited first, otherwise the left child is visited first
+template <bool nearest_first, bool posX, bool posY, bool posZ>
 bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::span<const TLASNode> tlas) {
     HitRecord temp_rec;
     bool hit_anything = false;
@@ -62,8 +63,13 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
                                                        tlas[right].aabb_max, closest_so_far, hit_left, dist_left, hit_right, dist_right);
 
             if (hit_left && hit_right) {
-                stack[stack_ptr++] = (dist_left < dist_right) ? right : left;
-                stack[stack_ptr++] = (dist_left < dist_right) ? left : right;
+                if constexpr (nearest_first) {
+                    stack[stack_ptr++] = (dist_left < dist_right) ? right : left;
+                    stack[stack_ptr++] = (dist_left < dist_right) ? left : right;
+                } else {
+                    stack[stack_ptr++] = right;
+                    stack[stack_ptr++] = left;
+                }
             }
             else if (hit_left) {
                 stack[stack_ptr++] = left;
@@ -77,6 +83,21 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
     return hit_anything;
 }
 
+// Picks the traversal for the ray direction signs
+template <bool nearest_first>
+static bool intersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::span<const TLASNode> tlas) {
+    uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
+    switch (octant) {
+    case 0: return templatedIntersectTLAS<nearest_first, false, false, false>(r, ray_t, rec, tlas);
+    case 1: return templatedIntersectTLAS<nearest_first, false, false, true>(r, ray_t, rec, tlas);
+    case 2: return templatedIntersectTLAS<nearest_first, false, true, false>(r, ray_t, rec, tlas);
+    case 3: return templatedIntersectTLAS<nearest_first, false, true, true>(r, ray_t, rec, tlas);
+    case 4: return templatedIntersectTLAS<nearest_first, true, false, false>(r, ray_t, rec, tlas);
+    case 5: return templatedIntersectTLAS<nearest_first, true, false, true>(r, ray_t, rec, tlas);
+    case 6: return templatedIntersectTLAS<nearest_first, true, true, false>(r, ray_t, rec, tlas);
+    default: return templatedIntersectTLAS<nearest_first, true, true, true>(r, ray_t, rec, tlas);
+    }
+}
 
 HittableListCustomBVH::HittableListCustomBVH() {}
 
@@ -122,40 +143,8 @@ bool HittableListCustomBVH::hit(const ray& r, interval ray_t, HitRecord& rec) co
     }
     if (tlas_.empty()) return false;
 
-    const vec3& dir = r.direction();
-
-    const bool posX = dir.x() >= 0;
-    const bool posY = dir.y() >= 0;
-    const bool posZ = dir.z() >= 0;
-
-    if (posX) {
-        if (posY) {
-            if (posZ)
-                return templatedIntersectTLAS<true, true, true>(r, ray_t, rec, tlas_);
-            else
-                return templatedIntersectTLAS<true, true, false>(r, ray_t, rec, tlas_);
-        }
-        else {
-            if (posZ)
-                return templatedIntersectTLAS<true, false, true>(r, ray_t, rec, tlas_);
-            else
-                return templatedIntersectTLAS<true, false, false>(r, ray_t, rec, tlas_);
-        }
-    }
-    else {
-        if (posY) {
-            if (posZ)
-                return templatedIntersectTLAS<false, true, true>(r, ray_t, rec, tlas_);
-            else
-                return templatedIntersectTLAS<false, true, false>(r, ray_t, rec, tlas_);
-        }
-        else {
-            if (posZ)
-                return templatedIntersectTLAS<false, false, true>(r, ray_t, rec, tlas_);
-            else
-                return templatedIntersectTLAS<false, false, false>(r, ray_t, rec, tlas_);
-        }
-    }
+    if (!settings_ || settings_->nearest_first) return intersectTLAS<true>(r, ray_t, rec, tlas_);
+    return intersectTLAS<false>(r, ray_t, rec, tlas_);
 }
 #endif // !DEBUG_BLAS
 
@@ -176,4 +165,5 @@ void HittableListCustomBVH::buildTLAS(BVHManager* bvh_manager, std::span<MeshHan
     }
     bvh_manager->buildTLAS(bounds, rt_meshes);
     tlas_ = bvh_manager->getTLASNodes();
+    settings_ = bvh_manager->getSettings();
 }

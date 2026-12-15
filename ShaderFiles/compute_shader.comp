@@ -641,13 +641,15 @@ bool intersectBLAS( in Ray local_ray, in MeshDesc desc, in uint blas_offset, ino
         bool left_check = dist_left < best_t;
         bool right_check = dist_right < best_t;
 
-        // Sort children based on distance to prioritize closer node
+        // Sort children based on distance to prioritize closer node (NO_NEAREST_FIRST: left child first)
+#ifndef NO_NEAREST_FIRST
         if (dist_right < dist_left) {
             uint temp_local = left_local; left_local = right_local; right_local = temp_local;
             bool temp_check = left_check; left_check = right_check; right_check = temp_check;
             float temp_dist = dist_left; dist_left = dist_right; dist_right = temp_dist;
             GPUBLASNode temp_node = node_left; node_left = node_right; node_right = temp_node;
         }
+#endif
 
         // push further child first (so closer child gets popped first)
         if (right_check && dist_right < best_t && stack_top < MAX_STACK_SIZE) {
@@ -747,8 +749,9 @@ bool intersectWideBLAS(in Ray local_ray, in MeshDesc desc, in uint wide_blas_off
             triangle_cnt[i] = c.triangle_cnt;
         }
 
-        // Sorting network, nearest child first
-#if BVH_WIDTH == 4
+        // Sorting network, nearest child first (NO_NEAREST_FIRST: slot order)
+#if defined(NO_NEAREST_FIRST)
+#elif BVH_WIDTH == 4
         SORT_PAIR(0, 1); SORT_PAIR(2, 3); SORT_PAIR(0, 2); SORT_PAIR(1, 3); SORT_PAIR(1, 2);
 #else
         SORT_PAIR(0, 1); SORT_PAIR(2, 3); SORT_PAIR(4, 5); SORT_PAIR(6, 7);
@@ -928,8 +931,13 @@ bool intersectTLAS(in Ray ray, inout float closest_t, out HitRecord best_hit) {
         );
 
         if (hit_left && hit_right) {
+#ifndef NO_NEAREST_FIRST
             stack[stack_ptr++] = (dist_left < dist_right) ? right : left;
             stack[stack_ptr++] = (dist_left < dist_right) ? left : right;
+#else
+            stack[stack_ptr++] = right;
+            stack[stack_ptr++] = left;
+#endif
         }
         else if (hit_left) {
             stack[stack_ptr++] = left;
