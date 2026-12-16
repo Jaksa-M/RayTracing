@@ -11,6 +11,7 @@ struct GUISettings {
     bool adaptive_leaves = false; // SAH and binned SAH also stop splitting when a leaf is cheaper
     float sah_traversal_cost = 1.0f; // cost of visiting a node, compared to testing one triangle
     bool nearest_first = true; // traversal visits the nearer child first
+    bool skip_behind_hit = true; // traversal skips boxes that start behind the closest hit so far
     MeshColor mesh_color = MeshColor::MATERIAL;
     int32 selected_option = -1;
     float trace_percentage = 0.1f;

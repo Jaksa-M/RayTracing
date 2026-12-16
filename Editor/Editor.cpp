@@ -198,6 +198,7 @@ int main(int argc, char** argv) {
         gui_settings->adaptive_leaves = benchmark_config.adaptive_leaves;
         gui_settings->sah_traversal_cost = benchmark_config.traversal_cost;
         gui_settings->nearest_first = benchmark_config.nearest_first;
+        gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -218,6 +219,7 @@ int main(int argc, char** argv) {
         std::string defines = gui_settings->bvh_width == 2 ? "" : "#define BVH_WIDTH " + std::to_string(gui_settings->bvh_width) + "\n";
         if (count_traversal) defines += "#define COUNT_TRAVERSAL\n"; // shader variant used only for counting frames
         if (!gui_settings->nearest_first) defines += "#define NO_NEAREST_FIRST\n";
+        if (!gui_settings->skip_behind_hit) defines += "#define NO_SKIP_BEHIND_HIT\n";
         return std::make_shared<Shader>("../ShaderFiles/compute_shader.comp", defines);
     };
     std::shared_ptr<Shader> count_shader; // made when the first counting frame on GPU needs it
@@ -579,7 +581,10 @@ int main(int argc, char** argv) {
             // Enable/Disable BVH for active scene + assign the BVH technique
             ImGui::Checkbox("Enable BVH", &active_scene->context.settings->enable_BVH);
             ImGui::SameLine();
-            if (ImGui::Checkbox("Nearest child first", &gui_settings->nearest_first) && gui_settings->use_gpu) {
+            bool traversal_changed = ImGui::Checkbox("Nearest child first", &gui_settings->nearest_first);
+            ImGui::SameLine();
+            traversal_changed |= ImGui::Checkbox("Skip behind hit", &gui_settings->skip_behind_hit);
+            if (traversal_changed && gui_settings->use_gpu) {
                 comp_shader = createComputeShader(); // GPU needs the shader made for the new setting
                 count_shader.reset();
             }

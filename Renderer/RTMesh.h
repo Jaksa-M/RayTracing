@@ -32,8 +32,6 @@ public:
     void update() override;
     uint32 getTriangleCount() const override;
 
-    void intersectBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, const uint32 nodeIdx, float& closest_hit_t) const;
-
     void getWorldBoundingBox(vec3& aabb_min, vec3& aabb_max);
 
     std::span<const BLASNode> getBLASNodes();
