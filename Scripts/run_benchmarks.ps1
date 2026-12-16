@@ -7,6 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -LeafSizes 1,2,4,8,16
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -AdaptiveLeaves off,on -TraversalCosts 0.125,0.5,1,2
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NearestFirst on,off
+#   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NearestFirst on,off -SkipBehindHit on,off
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -DryRun
 param(
     [int]$Repeats = 5,
@@ -22,6 +23,7 @@ param(
     [string[]]$AdaptiveLeaves = @("off"), # "on" stops SAH splitting when a leaf is cheaper (midpoint runs only with "off")
     [string[]]$TraversalCosts = @("1"),   # SAH node costs used with adaptive leaves "on", "off" always runs with 1
     [string[]]$NearestFirst = @("on"),    # "off" visits children in stored order instead of nearest first
+    [string[]]$SkipBehindHit = @("on"),   # "off" also visits boxes that are behind the closest hit so far
     [string[]]$Scenes = @(),   # names from the $scene_list below, empty means all
     [int]$MaxAttempts = 3,     # a failed run (crash, error) is started again, at most this many times in total
     [int]$TimeoutMinutes = 30, # a run that takes longer is stopped and counts as failed
@@ -47,6 +49,7 @@ $LeafSizes = @($LeafSizes -split ",")
 $AdaptiveLeaves = @($AdaptiveLeaves -split ",")
 $TraversalCosts = @($TraversalCosts -split ",")
 $NearestFirst = @($NearestFirst -split ",")
+$SkipBehindHit = @($SkipBehindHit -split ",")
 $Scenes = @($Scenes -split "," | Where-Object { $_ -ne "" })
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -67,6 +70,7 @@ foreach ($l in $LeafSizes) { if ($l -notmatch "^[1-9][0-9]*$") { $problems += "W
 foreach ($a in $AdaptiveLeaves) { if ($a -notin @("off", "on")) { $problems += "Unknown adaptive leaves value '$a' (off, on)" } }
 foreach ($c in $TraversalCosts) { if ($c -notmatch "^[0-9]+(\.[0-9]+)?$") { $problems += "Wrong traversal cost '$c' (number like 0.5)" } }
 foreach ($n in $NearestFirst) { if ($n -notin @("on", "off")) { $problems += "Unknown nearest first value '$n' (on, off)" } }
+foreach ($s in $SkipBehindHit) { if ($s -notin @("on", "off")) { $problems += "Unknown skip behind hit value '$s' (on, off)" } }
 
 # Leaf rules: "off" once with node cost 1, "on" once for every node cost
 $leaf_rules = @()
@@ -114,9 +118,12 @@ for ($r = 1; $r -le $Repeats; $r++) {
                         foreach ($rule in $leaf_rules) {
                             if ($method -eq "midpoint" -and $rule.Adaptive -eq "on") { continue } # midpoint has no adaptive leaves
                             foreach ($nearest in $NearestFirst) {
-                                foreach ($view in $views) {
-                                    $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width;
-                                                                Leaf = $leaf_size; Adaptive = $rule.Adaptive; Cost = $rule.Cost; Nearest = $nearest; View = $view }
+                                foreach ($skip in $SkipBehindHit) {
+                                    foreach ($view in $views) {
+                                        $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width;
+                                                                    Leaf = $leaf_size; Adaptive = $rule.Adaptive; Cost = $rule.Cost; Nearest = $nearest;
+                                                                    Skip = $skip; View = $view }
+                                    }
                                 }
                             }
                         }
@@ -131,8 +138,9 @@ function Get-RunLabel($run) {
     $view_name = if ($run.View -eq "") { "initial" } else { $run.View }
     $adaptive = if ($run.Adaptive -eq "on") { " adaptive cost$($run.Cost)" } else { "" }
     $nearest = if ($run.Nearest -eq "off") { " unordered" } else { "" }
-    return "{0} {1} {2} bvh{3} leaf{4}{5}{6} {7} repeat {8}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive, $nearest,
-                                                               $view_name, $run.Repeat
+    $skip = if ($run.Skip -eq "off") { " noskip" } else { "" }
+    return "{0} {1} {2} bvh{3} leaf{4}{5}{6}{7} {8} repeat {9}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive, $nearest,
+                                                                  $skip, $view_name, $run.Repeat
 }
 
 Write-Host "Benchmark: $($runs.Count) runs, $Frames frames (+$Warmup warmup), ${Width}x${Height}, $Bounces bounces"
@@ -159,6 +167,7 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
     $arguments = "--benchmark --obj `"$($run.Scene.Obj)`" --scale $($run.Scene.Scale.ToString($invariant))" +
                  " --method $($run.Method) --device $($run.Device) --bvh-width $($run.Width) --width $Width --height $Height --bounces $Bounces" +
                  " --max-leaf $($run.Leaf) --adaptive-leaves $($run.Adaptive) --traversal-cost $($run.Cost) --nearest-first $($run.Nearest)" +
+                 " --skip-behind-hit $($run.Skip)" +
                  " --warmup $Warmup --frames $Frames --out `"$Out`""
     if ($run.View -ne "") { $arguments += " --view `"$($run.View)`"" }
 

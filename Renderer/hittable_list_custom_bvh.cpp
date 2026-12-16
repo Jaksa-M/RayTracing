@@ -9,7 +9,8 @@
 #define DEBUG_BLAS 0
 
 // nearest_first: the nearer child is visited first, otherwise the left child is visited first
-template <bool nearest_first, bool posX, bool posY, bool posZ>
+// skip_behind_hit: boxes behind the closest hit so far are skipped, otherwise boxes are tested up to the end of the ray
+template <bool nearest_first, bool skip_behind_hit, bool posX, bool posY, bool posZ>
 bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::span<const TLASNode> tlas) {
     HitRecord temp_rec;
     bool hit_anything = false;
@@ -35,10 +36,11 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
     while (stack_ptr > 0) {
         const uint32 node_idx = stack[--stack_ptr];
         const TLASNode& node = tlas[node_idx];
+        const float box_limit = skip_behind_hit ? closest_so_far : ray_t.max;
 
         // Quick AABB reject for the whole node
         float closest_side;
-        if (!intersectAABB<posX, posY, posZ>(ori, inv_dir, rox, roy, roz, node.aabb_min, node.aabb_max, closest_so_far, closest_side) ||
+        if (!intersectAABB<posX, posY, posZ>(ori, inv_dir, rox, roy, roz, node.aabb_min, node.aabb_max, box_limit, closest_side) ||
             closest_side > ray_t.max) {
             continue;
         }
@@ -60,7 +62,7 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
             float dist_left, dist_right, exit_left, exit_right;
             bool hit_left, hit_right;
             slabTestTwoTLASNodes<posX, posY, posZ>(ori, inv_dir, rox, roy, roz, tlas[left].aabb_min, tlas[left].aabb_max, tlas[right].aabb_min,
-                                                       tlas[right].aabb_max, closest_so_far, hit_left, dist_left, hit_right, dist_right,
+                                                       tlas[right].aabb_max, box_limit, hit_left, dist_left, hit_right, dist_right,
                                                        exit_left, exit_right);
 
             if (hit_left && hit_right) {
@@ -89,18 +91,19 @@ bool templatedIntersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::s
 }
 
 // Picks the traversal for the ray direction signs
-template <bool nearest_first>
+template <bool nearest_first, bool skip_behind_hit>
 static bool intersectTLAS(const ray& r, interval ray_t, HitRecord& rec, std::span<const TLASNode> tlas) {
+    constexpr bool nf = nearest_first, sk = skip_behind_hit;
     uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
     switch (octant) {
-    case 0: return templatedIntersectTLAS<nearest_first, false, false, false>(r, ray_t, rec, tlas);
-    case 1: return templatedIntersectTLAS<nearest_first, false, false, true>(r, ray_t, rec, tlas);
-    case 2: return templatedIntersectTLAS<nearest_first, false, true, false>(r, ray_t, rec, tlas);
-    case 3: return templatedIntersectTLAS<nearest_first, false, true, true>(r, ray_t, rec, tlas);
-    case 4: return templatedIntersectTLAS<nearest_first, true, false, false>(r, ray_t, rec, tlas);
-    case 5: return templatedIntersectTLAS<nearest_first, true, false, true>(r, ray_t, rec, tlas);
-    case 6: return templatedIntersectTLAS<nearest_first, true, true, false>(r, ray_t, rec, tlas);
-    default: return templatedIntersectTLAS<nearest_first, true, true, true>(r, ray_t, rec, tlas);
+    case 0: return templatedIntersectTLAS<nf, sk, false, false, false>(r, ray_t, rec, tlas);
+    case 1: return templatedIntersectTLAS<nf, sk, false, false, true>(r, ray_t, rec, tlas);
+    case 2: return templatedIntersectTLAS<nf, sk, false, true, false>(r, ray_t, rec, tlas);
+    case 3: return templatedIntersectTLAS<nf, sk, false, true, true>(r, ray_t, rec, tlas);
+    case 4: return templatedIntersectTLAS<nf, sk, true, false, false>(r, ray_t, rec, tlas);
+    case 5: return templatedIntersectTLAS<nf, sk, true, false, true>(r, ray_t, rec, tlas);
+    case 6: return templatedIntersectTLAS<nf, sk, true, true, false>(r, ray_t, rec, tlas);
+    default: return templatedIntersectTLAS<nf, sk, true, true, true>(r, ray_t, rec, tlas);
     }
 }
 
@@ -148,8 +151,12 @@ bool HittableListCustomBVH::hit(const ray& r, interval ray_t, HitRecord& rec) co
     }
     if (tlas_.empty()) return false;
 
-    if (!settings_ || settings_->nearest_first) return intersectTLAS<true>(r, ray_t, rec, tlas_);
-    return intersectTLAS<false>(r, ray_t, rec, tlas_);
+    bool nearest_first = !settings_ || settings_->nearest_first;
+    bool skip_behind_hit = !settings_ || settings_->skip_behind_hit;
+    if (nearest_first && skip_behind_hit) return intersectTLAS<true, true>(r, ray_t, rec, tlas_);
+    if (nearest_first) return intersectTLAS<true, false>(r, ray_t, rec, tlas_);
+    if (skip_behind_hit) return intersectTLAS<false, true>(r, ray_t, rec, tlas_);
+    return intersectTLAS<false, false>(r, ray_t, rec, tlas_);
 }
 #endif // !DEBUG_BLAS
 
