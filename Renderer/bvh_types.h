@@ -21,6 +21,7 @@ struct BLASNode {
 // so after loading one node a ray can test up to N boxes. Leaves are not separate nodes, a leaf child points to its triangles.
 template <uint32 N>
 struct WideBLASNode {
+    static constexpr uint32 WIDTH = N;
     static constexpr uint32 EMPTY = ~0u; // child slot is not used
 
     vec3 child_aabb_min[N], child_aabb_max[N];
@@ -35,6 +36,22 @@ struct WideBLASNode {
             triangle_cnt[i] = 0;
         }
     }
+
+    bool isEmpty(uint32 i) const { return child[i] == EMPTY; }
+    bool isLeaf(uint32 i) const { return triangle_cnt[i] > 0; }
+};
+
+// Same node as WideBLASNode, but in SoA layout: every box coordinate has its own array (min_x holds the min x of all children).
+// SIMD can then load one coordinate of all children at once. Same size and same tree, only the order of the numbers changes.
+template <uint32 N>
+struct WideBLASNodeSoA {
+    static constexpr uint32 WIDTH = N;
+    static constexpr uint32 EMPTY = ~0u;
+
+    float min_x[N], min_y[N], min_z[N];
+    float max_x[N], max_y[N], max_z[N];
+    uint32 child[N];
+    uint32 triangle_cnt[N];
 
     bool isEmpty(uint32 i) const { return child[i] == EMPTY; }
     bool isLeaf(uint32 i) const { return triangle_cnt[i] > 0; }

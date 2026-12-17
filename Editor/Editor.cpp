@@ -199,6 +199,7 @@ int main(int argc, char** argv) {
         gui_settings->sah_traversal_cost = benchmark_config.traversal_cost;
         gui_settings->nearest_first = benchmark_config.nearest_first;
         gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
+        gui_settings->soa_nodes = benchmark_config.soa_nodes;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -480,6 +481,13 @@ int main(int argc, char** argv) {
                     comp_shader = createComputeShader();
                     count_shader.reset();
                 }
+            }
+
+            // How BVH4/BVH8 nodes store the child boxes on CPU, both layouts are built, so switching is instant
+            const char* node_layouts[] = {"AoS", "SoA"};
+            int32 node_layout_index = gui_settings->soa_nodes ? 1 : 0;
+            if (ImGui::Combo("Node layout (CPU)", &node_layout_index, node_layouts, IM_ARRAYSIZE(node_layouts))) {
+                gui_settings->soa_nodes = node_layout_index == 1;
             }
 
             // Max triangles in one BLAS leaf, changing it builds the BVH again
