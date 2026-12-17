@@ -200,6 +200,7 @@ int main(int argc, char** argv) {
         gui_settings->nearest_first = benchmark_config.nearest_first;
         gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
         gui_settings->soa_nodes = benchmark_config.soa_nodes;
+        gui_settings->align_nodes = benchmark_config.align_nodes;
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
@@ -487,8 +488,19 @@ int main(int argc, char** argv) {
             // How BVH4/BVH8 nodes store the child boxes on CPU, both layouts are built, so switching is instant
             const char* node_layouts[] = {"AoS", "SoA"};
             int32 node_layout_index = gui_settings->soa_nodes ? 1 : 0;
-            if (ImGui::Combo("Node layout (CPU)", &node_layout_index, node_layouts, IM_ARRAYSIZE(node_layouts))) {
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::Combo("Node layout", &node_layout_index, node_layouts, IM_ARRAYSIZE(node_layouts))) {
                 gui_settings->soa_nodes = node_layout_index == 1;
+            }
+            ImGui::SameLine();
+
+            // Where BVH4/BVH8 node arrays start on CPU, the aligned copies are made only when needed, so changing it builds the BVH again
+            const char* node_aligns[] = {"default", "64 bytes"};
+            int32 node_align_index = gui_settings->align_nodes ? 1 : 0;
+            ImGui::SetNextItemWidth(90);
+            if (ImGui::Combo("align (CPU)", &node_align_index, node_aligns, IM_ARRAYSIZE(node_aligns))) {
+                gui_settings->align_nodes = node_align_index == 1;
+                active_scene->rebuildBVH();
             }
 
             // How CPU leaves get their triangles: through the index buffer, or from a copy in leaf order (also built always)

@@ -13,6 +13,7 @@ struct GUISettings {
     bool nearest_first = true; // traversal visits the nearer child first
     bool skip_behind_hit = true; // traversal skips boxes that start behind the closest hit so far
     bool soa_nodes = false; // CPU BVH4/BVH8 traversal uses nodes in SoA layout instead of AoS
+    bool align_nodes = false; // CPU BVH4/BVH8 nodes start at a 64-byte boundary (cache line)
     bool packed_leaf_triangles = false; // CPU leaves read a copy of their triangle vertices stored next to each other, no index lookup
     MeshColor mesh_color = MeshColor::MATERIAL;
     int32 selected_option = -1;

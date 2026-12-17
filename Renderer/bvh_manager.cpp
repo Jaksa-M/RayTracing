@@ -231,6 +231,15 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
             packed[i * 3 + 1] = vertices[indices[i] * 3 + 1];
             packed[i * 3 + 2] = vertices[indices[i] * 3 + 2];
         }
+
+        // Copies of the wide nodes that start at a 64-byte boundary (only when node alignment is on)
+        if (settings_->align_nodes) {
+            BVHInfo& info = bvh_info_[mesh_handle];
+            info.bvh4_aligned.assign(info.bvh4_nodes);
+            info.bvh8_aligned.assign(info.bvh8_nodes);
+            info.bvh4_soa_aligned.assign(info.bvh4_soa_nodes);
+            info.bvh8_soa_aligned.assign(info.bvh8_soa_nodes);
+        }
     }
 }
 
@@ -252,30 +261,36 @@ std::span<const BLASNode> BVHManager::getBLASNodes(MeshHandle mesh_handle) const
     return {};
 }
 
+// The aligned copy exists only when node alignment was on during the build, otherwise the normal array is used
+template <typename T>
+static std::span<const T> pickNodes(const std::vector<T>& nodes, const CacheAlignedArray<T>& aligned) {
+    return aligned.empty() ? std::span<const T>(nodes) : aligned.span();
+}
+
 std::span<const WideBLASNode<4>> BVHManager::getBLAS4Nodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
-        return std::span(it->second.bvh4_nodes);
+        return pickNodes(it->second.bvh4_nodes, it->second.bvh4_aligned);
     }
     return {};
 }
 
 std::span<const WideBLASNode<8>> BVHManager::getBLAS8Nodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
-        return std::span(it->second.bvh8_nodes);
+        return pickNodes(it->second.bvh8_nodes, it->second.bvh8_aligned);
     }
     return {};
 }
 
 std::span<const WideBLASNodeSoA<4>> BVHManager::getBLAS4SoANodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
-        return std::span(it->second.bvh4_soa_nodes);
+        return pickNodes(it->second.bvh4_soa_nodes, it->second.bvh4_soa_aligned);
     }
     return {};
 }
 
 std::span<const WideBLASNodeSoA<8>> BVHManager::getBLAS8SoANodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
-        return std::span(it->second.bvh8_soa_nodes);
+        return pickNodes(it->second.bvh8_soa_nodes, it->second.bvh8_soa_aligned);
     }
     return {};
 }
