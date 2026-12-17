@@ -20,9 +20,27 @@ __forceinline float boxLimit(float closest_t) {
     else return float_max;
 }
 
-template <bool nearest_first, bool skip_behind_hit, bool posX, bool posY, bool posZ>
+// Loads the 3 vertices of a triangle, from the packed copy (leaf order) or through the index buffer.
+// triangle_index points into the index buffer (3 per triangle), and the packed copy has 3 floats for each index
+template <bool packed_leaves>
+__forceinline void loadTriangle(uint32 triangle_index, const float* packed_vertices, const ResolvedMeshInfo& res_mesh_info,
+                                vec3& v0, vec3& v1, vec3& v2) {
+    if constexpr (packed_leaves) {
+        const float* p = packed_vertices + triangle_index * 3;
+        v0 = vec3(p[0], p[1], p[2]);
+        v1 = vec3(p[3], p[4], p[5]);
+        v2 = vec3(p[6], p[7], p[8]);
+    } else {
+        uint32 i0 = res_mesh_info.indices[triangle_index];
+        uint32 i1 = res_mesh_info.indices[triangle_index + 1];
+        uint32 i2 = res_mesh_info.indices[triangle_index + 2];
+        getTriangleVertices(res_mesh_info, i0, i1, i2, v0, v1, v2);
+    }
+}
+
+template <bool nearest_first, bool skip_behind_hit, bool packed_leaves, bool posX, bool posY, bool posZ>
 void templatedIntersectBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, const uint32 node_idx, float& closest_hit_t,
-                           std::span<const BLASNode> bvh_nodes, const ResolvedMeshInfo& res_mesh_info) { // version without cost
+                           std::span<const BLASNode> bvh_nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
     const uint32 MAX_STACK_SIZE = BLAS_TRAVERSAL_STACK_SIZE;
     uint32 node_stack[MAX_STACK_SIZE];
     uint32 stack_top = 0;
@@ -48,10 +66,7 @@ void templatedIntersectBLAS(const ray& r, interval ray_t, IntersectResult& inter
                 uint32 triangle_index = node.first_triangle_index * 3 + i * 3;
 
                 vec3 v0, v1, v2;
-                uint32 i0 = res_mesh_info.indices[triangle_index];
-                uint32 i1 = res_mesh_info.indices[triangle_index + 1];
-                uint32 i2 = res_mesh_info.indices[triangle_index + 2];
-                getTriangleVertices(res_mesh_info, i0, i1, i2, v0, v1, v2);
+                loadTriangle<packed_leaves>(triangle_index, packed_vertices, res_mesh_info, v0, v1, v2);
 
                 IntersectResult intersect_res = intersectTriangle(r, ray_t, v0, v1, v2);
                 if (intersect_res.t < ray_t.max && intersect_res.t < closest_hit_t) {
@@ -135,16 +150,15 @@ static float slabTestChild(const WideBLASNodeSoA<N>& node, uint32 i, const vec3&
 }
 
 // Intersects the triangles of one leaf and keeps the closest hit
+template <bool packed_leaves>
 static void intersectLeafTriangles(const ray& r, interval ray_t, uint32 first_triangle_index, uint32 triangle_cnt,
-                                   IntersectResult& intersect_result, float& closest_hit_t, const ResolvedMeshInfo& res_mesh_info) {
+                                   IntersectResult& intersect_result, float& closest_hit_t, const ResolvedMeshInfo& res_mesh_info,
+                                   const float* packed_vertices) {
     for (uint32 i = 0; i < triangle_cnt; i++) {
         uint32 triangle_index = first_triangle_index * 3 + i * 3;
 
         vec3 v0, v1, v2;
-        uint32 i0 = res_mesh_info.indices[triangle_index];
-        uint32 i1 = res_mesh_info.indices[triangle_index + 1];
-        uint32 i2 = res_mesh_info.indices[triangle_index + 2];
-        getTriangleVertices(res_mesh_info, i0, i1, i2, v0, v1, v2);
+        loadTriangle<packed_leaves>(triangle_index, packed_vertices, res_mesh_info, v0, v1, v2);
 
         IntersectResult intersect_res = intersectTriangle(r, ray_t, v0, v1, v2);
         if (intersect_res.t < ray_t.max && intersect_res.t < closest_hit_t) {
@@ -157,9 +171,9 @@ static void intersectLeafTriangles(const ray& r, interval ray_t, uint32 first_tr
 
 // Wide BLAS (BVH4/BVH8) traversal: hit children are visited nearest first (or in slot order without nearest_first).
 // Node is WideBLASNode (AoS) or WideBLASNodeSoA, the traversal is the same
-template <typename Node, bool nearest_first, bool skip_behind_hit, bool posX, bool posY, bool posZ>
+template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves, bool posX, bool posY, bool posZ>
 static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
-                                       std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info) {
+                                       std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
     constexpr uint32 N = Node::WIDTH;
     // Every level can leave at most N - 1 children waiting on the stack
     constexpr uint32 MAX_STACK_SIZE = BLAS_TRAVERSAL_STACK_SIZE * (N - 1);
@@ -204,7 +218,8 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
         for (uint32 k = 0; k < hit_cnt; k++) {
             uint32 slot = hit_slot[k];
             if (node.isLeaf(slot) && hit_dist[k] < boxLimit<skip_behind_hit>(closest_hit_t)) {
-                intersectLeafTriangles(r, ray_t, node.child[slot], node.triangle_cnt[slot], intersect_result, closest_hit_t, res_mesh_info);
+                intersectLeafTriangles<packed_leaves>(r, ray_t, node.child[slot], node.triangle_cnt[slot], intersect_result, closest_hit_t,
+                                                      res_mesh_info, packed_vertices);
             }
         }
 
@@ -219,55 +234,58 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
 }
 
 // Picks the traversal for the ray direction signs
-template <typename Node, bool nearest_first, bool skip_behind_hit>
+template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves>
 static void intersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
-                              std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info) {
-    constexpr bool nf = nearest_first, sk = skip_behind_hit;
+                              std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
+    constexpr bool nf = nearest_first, sk = skip_behind_hit, pk = packed_leaves;
+    const float* pv = packed_vertices;
     uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
     switch (octant) {
-    case 0: return templatedIntersectWideBLAS<Node, nf, sk, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 1: return templatedIntersectWideBLAS<Node, nf, sk, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 2: return templatedIntersectWideBLAS<Node, nf, sk, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 3: return templatedIntersectWideBLAS<Node, nf, sk, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 4: return templatedIntersectWideBLAS<Node, nf, sk, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 5: return templatedIntersectWideBLAS<Node, nf, sk, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    case 6: return templatedIntersectWideBLAS<Node, nf, sk, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
-    default: return templatedIntersectWideBLAS<Node, nf, sk, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info);
+    case 0: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 1: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 2: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 3: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 4: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 5: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 6: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    default: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
     }
 }
 
 // Same for the binary BLAS
-template <bool nearest_first, bool skip_behind_hit>
+template <bool nearest_first, bool skip_behind_hit, bool packed_leaves>
 static void intersectBinaryBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, uint32 node_idx, float& closest_hit_t,
-                                std::span<const BLASNode> nodes, const ResolvedMeshInfo& res_mesh_info) {
-    constexpr bool nf = nearest_first, sk = skip_behind_hit;
+                                std::span<const BLASNode> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
+    constexpr bool nf = nearest_first, sk = skip_behind_hit, pk = packed_leaves;
+    const float* pv = packed_vertices;
     uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
     switch (octant) {
-    case 0: return templatedIntersectBLAS<nf, sk, false, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 1: return templatedIntersectBLAS<nf, sk, false, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 2: return templatedIntersectBLAS<nf, sk, false, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 3: return templatedIntersectBLAS<nf, sk, false, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 4: return templatedIntersectBLAS<nf, sk, true, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 5: return templatedIntersectBLAS<nf, sk, true, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    case 6: return templatedIntersectBLAS<nf, sk, true, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
-    default: return templatedIntersectBLAS<nf, sk, true, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info);
+    case 0: return templatedIntersectBLAS<nf, sk, pk, false, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 1: return templatedIntersectBLAS<nf, sk, pk, false, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 2: return templatedIntersectBLAS<nf, sk, pk, false, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 3: return templatedIntersectBLAS<nf, sk, pk, false, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 4: return templatedIntersectBLAS<nf, sk, pk, true, false, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 5: return templatedIntersectBLAS<nf, sk, pk, true, false, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    case 6: return templatedIntersectBLAS<nf, sk, pk, true, true, false>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
+    default: return templatedIntersectBLAS<nf, sk, pk, true, true, true>(r, ray_t, intersect_result, node_idx, closest_hit_t, nodes, res_mesh_info, pv);
     }
 }
 
-// Calls the traversal for the BVH width and node layout, made for the chosen switches
-template <bool nearest_first, bool skip_behind_hit>
+// Calls the traversal for the BVH width, node layout and leaf triangle storage, made for the chosen switches
+template <bool nearest_first, bool skip_behind_hit, bool packed_leaves>
 void RTMesh::intersectAnyBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t) const {
-    constexpr bool nf = nearest_first, sk = skip_behind_hit;
+    constexpr bool nf = nearest_first, sk = skip_behind_hit, pk = packed_leaves;
+    const float* pv = packed_leaf_vertices_.data();
     bool soa = context_.settings->soa_nodes;
     switch (context_.settings->bvh_width) {
     case 4:
-        if (soa) return intersectWideBLAS<WideBLASNodeSoA<4>, nf, sk>(r, ray_t, intersect_result, closest_hit_t, bvh4_soa_nodes_, res_mesh_info_);
-        return intersectWideBLAS<WideBLASNode<4>, nf, sk>(r, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_);
+        if (soa) return intersectWideBLAS<WideBLASNodeSoA<4>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh4_soa_nodes_, res_mesh_info_, pv);
+        return intersectWideBLAS<WideBLASNode<4>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_, pv);
     case 8:
-        if (soa) return intersectWideBLAS<WideBLASNodeSoA<8>, nf, sk>(r, ray_t, intersect_result, closest_hit_t, bvh8_soa_nodes_, res_mesh_info_);
-        return intersectWideBLAS<WideBLASNode<8>, nf, sk>(r, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_);
+        if (soa) return intersectWideBLAS<WideBLASNodeSoA<8>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh8_soa_nodes_, res_mesh_info_, pv);
+        return intersectWideBLAS<WideBLASNode<8>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_, pv);
     default:
-        return intersectBinaryBLAS<nf, sk>(r, ray_t, intersect_result, 0, closest_hit_t, bvh_nodes_, res_mesh_info_);
+        return intersectBinaryBLAS<nf, sk, pk>(r, ray_t, intersect_result, 0, closest_hit_t, bvh_nodes_, res_mesh_info_, pv);
     }
 }
 
@@ -297,11 +315,18 @@ bool RTMesh::hit_BVH(const ray& r, interval ray_t, HitRecord& rec) const {
     intersect_result.t = start_t;
     float closest_hit_t = start_t;
 
+    // Every combination of the switches has its own traversal
     const GUISettings& s = *context_.settings;
-    if (s.nearest_first && s.skip_behind_hit) intersectAnyBLAS<true, true>(changed_ray, ray_t, intersect_result, closest_hit_t);
-    else if (s.nearest_first) intersectAnyBLAS<true, false>(changed_ray, ray_t, intersect_result, closest_hit_t);
-    else if (s.skip_behind_hit) intersectAnyBLAS<false, true>(changed_ray, ray_t, intersect_result, closest_hit_t);
-    else intersectAnyBLAS<false, false>(changed_ray, ray_t, intersect_result, closest_hit_t);
+    switch ((s.nearest_first ? 4 : 0) | (s.skip_behind_hit ? 2 : 0) | (s.packed_leaf_triangles ? 1 : 0)) {
+    case 0: intersectAnyBLAS<false, false, false>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 1: intersectAnyBLAS<false, false, true>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 2: intersectAnyBLAS<false, true, false>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 3: intersectAnyBLAS<false, true, true>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 4: intersectAnyBLAS<true, false, false>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 5: intersectAnyBLAS<true, false, true>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    case 6: intersectAnyBLAS<true, true, false>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    default: intersectAnyBLAS<true, true, true>(changed_ray, ray_t, intersect_result, closest_hit_t); break;
+    }
 
     bool found_hit = intersect_result.closest_tri_index != ~0u; // set only when a triangle was hit
     if (found_hit) {
@@ -489,6 +514,7 @@ void RTMesh::update() {
     bvh8_nodes_ = context_.bvh_manager->getBLAS8Nodes(mesh_handle_);
     bvh4_soa_nodes_ = context_.bvh_manager->getBLAS4SoANodes(mesh_handle_);
     bvh8_soa_nodes_ = context_.bvh_manager->getBLAS8SoANodes(mesh_handle_);
+    packed_leaf_vertices_ = context_.bvh_manager->getPackedLeafVertices(mesh_handle_);
     res_mesh_info_.vertices = context_.mesh_buf_manager->getAttribute(mesh_handle_, AttributeType::Position);
     res_mesh_info_.indices = context_.mesh_buf_manager->getIndices(mesh_handle_);
     res_mesh_info_.vertex_normals = context_.mesh_buf_manager->getAttribute(mesh_handle_, AttributeType::Normal);

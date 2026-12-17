@@ -37,7 +37,7 @@ public:
     std::span<const BLASNode> getBLASNodes();
 
 private:
-    template <bool nearest_first, bool skip_behind_hit>
+    template <bool nearest_first, bool skip_behind_hit, bool packed_leaves>
     void intersectAnyBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t) const;
 
     Context& context_;
@@ -50,5 +50,6 @@ private:
     std::span<const WideBLASNode<8>> bvh8_nodes_;
     std::span<const WideBLASNodeSoA<4>> bvh4_soa_nodes_; // same nodes in SoA layout
     std::span<const WideBLASNodeSoA<8>> bvh8_soa_nodes_;
+    std::span<const float> packed_leaf_vertices_; // triangle vertices in leaf order, 9 floats per triangle
 };
 #endif

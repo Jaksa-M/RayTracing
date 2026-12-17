@@ -200,6 +200,7 @@ int main(int argc, char** argv) {
         gui_settings->nearest_first = benchmark_config.nearest_first;
         gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
         gui_settings->soa_nodes = benchmark_config.soa_nodes;
+        gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -488,6 +489,13 @@ int main(int argc, char** argv) {
             int32 node_layout_index = gui_settings->soa_nodes ? 1 : 0;
             if (ImGui::Combo("Node layout (CPU)", &node_layout_index, node_layouts, IM_ARRAYSIZE(node_layouts))) {
                 gui_settings->soa_nodes = node_layout_index == 1;
+            }
+
+            // How CPU leaves get their triangles: through the index buffer, or from a copy in leaf order (also built always)
+            const char* leaf_triangle_modes[] = {"indexed", "packed"};
+            int32 leaf_triangle_index = gui_settings->packed_leaf_triangles ? 1 : 0;
+            if (ImGui::Combo("Leaf storage (CPU)", &leaf_triangle_index, leaf_triangle_modes, IM_ARRAYSIZE(leaf_triangle_modes))) {
+                gui_settings->packed_leaf_triangles = leaf_triangle_index == 1;
             }
 
             // Max triangles in one BLAS leaf, changing it builds the BVH again

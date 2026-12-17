@@ -21,6 +21,7 @@ struct BenchmarkConfig {
     bool nearest_first = true;
     bool skip_behind_hit = true;
     bool soa_nodes = false; // CPU BVH4/BVH8 node layout, AoS or SoA
+    bool packed_leaf_triangles = false; // CPU leaf triangles through the index buffer, or packed in leaf order
     bool use_gpu = false;
     std::string view; // name of a camera preset, empty means the initial camera of the scene
     uint32 width = 1024;
