@@ -142,6 +142,24 @@ static void collapseBLAS(const std::vector<BLASNode>& nodes, std::vector<WideBLA
     stats.max_depth = std::max(stats.max_depth, max_depth);
 }
 
+// Copies the wide nodes into SoA layout, the tree stays the same
+template <uint32 N>
+static void toSoA(const std::vector<WideBLASNode<N>>& nodes, std::vector<WideBLASNodeSoA<N>>& soa_nodes) {
+    soa_nodes.resize(nodes.size());
+    for (size_t n = 0; n < nodes.size(); n++) {
+        for (uint32 i = 0; i < N; i++) {
+            soa_nodes[n].min_x[i] = nodes[n].child_aabb_min[i].x();
+            soa_nodes[n].min_y[i] = nodes[n].child_aabb_min[i].y();
+            soa_nodes[n].min_z[i] = nodes[n].child_aabb_min[i].z();
+            soa_nodes[n].max_x[i] = nodes[n].child_aabb_max[i].x();
+            soa_nodes[n].max_y[i] = nodes[n].child_aabb_max[i].y();
+            soa_nodes[n].max_z[i] = nodes[n].child_aabb_max[i].z();
+            soa_nodes[n].child[i] = nodes[n].child[i];
+            soa_nodes[n].triangle_cnt[i] = nodes[n].triangle_cnt[i];
+        }
+    }
+}
+
 BVHManager::BVHManager(GUISettings* settings): settings_(settings) {
     
 }
@@ -201,6 +219,8 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
         // Wide versions of the same BLAS
         collapseBLAS<4>(nodes, bvh_info_[mesh_handle].bvh4_nodes, blas_stats_.bvh4);
         collapseBLAS<8>(nodes, bvh_info_[mesh_handle].bvh8_nodes, blas_stats_.bvh8);
+        toSoA<4>(bvh_info_[mesh_handle].bvh4_nodes, bvh_info_[mesh_handle].bvh4_soa_nodes);
+        toSoA<8>(bvh_info_[mesh_handle].bvh8_nodes, bvh_info_[mesh_handle].bvh8_soa_nodes);
     }
 }
 
@@ -232,6 +252,20 @@ std::span<const WideBLASNode<4>> BVHManager::getBLAS4Nodes(MeshHandle mesh_handl
 std::span<const WideBLASNode<8>> BVHManager::getBLAS8Nodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
         return std::span(it->second.bvh8_nodes);
+    }
+    return {};
+}
+
+std::span<const WideBLASNodeSoA<4>> BVHManager::getBLAS4SoANodes(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.bvh4_soa_nodes);
+    }
+    return {};
+}
+
+std::span<const WideBLASNodeSoA<8>> BVHManager::getBLAS8SoANodes(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.bvh8_soa_nodes);
     }
     return {};
 }

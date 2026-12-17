@@ -20,6 +20,7 @@ struct BenchmarkConfig {
     float traversal_cost = 1.0f; // SAH node cost, testing a triangle costs 1
     bool nearest_first = true;
     bool skip_behind_hit = true;
+    bool soa_nodes = false; // CPU BVH4/BVH8 node layout, AoS or SoA
     bool use_gpu = false;
     std::string view; // name of a camera preset, empty means the initial camera of the scene
     uint32 width = 1024;

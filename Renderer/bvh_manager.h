@@ -26,6 +26,8 @@ public:
 	std::span<const BLASNode> getBLASNodes(MeshHandle mesh_handle) const;
 	std::span<const WideBLASNode<4>> getBLAS4Nodes(MeshHandle mesh_handle) const;
 	std::span<const WideBLASNode<8>> getBLAS8Nodes(MeshHandle mesh_handle) const;
+	std::span<const WideBLASNodeSoA<4>> getBLAS4SoANodes(MeshHandle mesh_handle) const;
+	std::span<const WideBLASNodeSoA<8>> getBLAS8SoANodes(MeshHandle mesh_handle) const;
 	std::span<const TLASNode> getTLASNodes() const;
 
 	const GUISettings* getSettings() const { return settings_; }
@@ -40,6 +42,8 @@ private:
 		std::vector<BLASNode> bvh_nodes;
 		std::vector<WideBLASNode<4>> bvh4_nodes; // bvh_nodes collapsed to 4 children per node
 		std::vector<WideBLASNode<8>> bvh8_nodes; // bvh_nodes collapsed to 8 children per node
+		std::vector<WideBLASNodeSoA<4>> bvh4_soa_nodes; // same wide nodes in SoA layout
+		std::vector<WideBLASNodeSoA<8>> bvh8_soa_nodes;
 	};
 	std::unordered_map<MeshHandle, BVHInfo> bvh_info_;
 

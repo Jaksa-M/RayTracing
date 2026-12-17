@@ -37,6 +37,9 @@ public:
     std::span<const BLASNode> getBLASNodes();
 
 private:
+    template <bool nearest_first, bool skip_behind_hit>
+    void intersectAnyBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t) const;
+
     Context& context_;
 
     MeshHandle mesh_handle_;
@@ -45,5 +48,7 @@ private:
     std::span<const BLASNode> bvh_nodes_;
     std::span<const WideBLASNode<4>> bvh4_nodes_;
     std::span<const WideBLASNode<8>> bvh8_nodes_;
+    std::span<const WideBLASNodeSoA<4>> bvh4_soa_nodes_; // same nodes in SoA layout
+    std::span<const WideBLASNodeSoA<8>> bvh8_soa_nodes_;
 };
 #endif
