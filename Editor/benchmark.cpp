@@ -12,7 +12,8 @@
 static void printBenchmarkUsage() {
     std::cerr << "Usage: Editor.exe --benchmark --obj <file.obj> [--scale 1] [--method midpoint|sah|binned_sah] [--device cpu|gpu]\n"
                  "                  [--bvh-width 2|4|8] [--max-leaf 2] [--adaptive-leaves off|on] [--traversal-cost 1] [--nearest-first on|off]\n"
-                 "                  [--skip-behind-hit on|off] [--node-layout aos|soa] [--leaf-triangles indexed|packed]\n"
+                 "                  [--skip-behind-hit on|off] [--node-layout aos|soa] [--node-align default|64]\n"
+                 "                  [--leaf-triangles indexed|packed]\n"
                  "                  [--view <camera preset>] [--width 1024] [--height 768] [--bounces 3] [--spp 1]\n"
                  "                  [--warmup 10] [--frames 100] [--out ../Benchmarks/results.csv]\n";
 }
@@ -83,6 +84,11 @@ bool parseBenchmarkArgs(int argc, char** argv, BenchmarkConfig& config) {
                 if (value == "aos") config.soa_nodes = false;
                 else if (value == "soa") config.soa_nodes = true;
                 else throw std::invalid_argument("node layout must be aos or soa");
+            }
+            else if (arg == "--node-align") {
+                if (value == "default") config.align_nodes = false;
+                else if (value == "64") config.align_nodes = true;
+                else throw std::invalid_argument("node align must be default or 64");
             }
             else if (arg == "--leaf-triangles") {
                 if (value == "indexed") config.packed_leaf_triangles = false;
@@ -170,7 +176,7 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
     bool write_header = !std::filesystem::exists(path) || std::filesystem::file_size(path) == 0;
 
-    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,nearest_first,skip_behind_hit,node_layout,leaf_triangles,device,view,width,height,bounces,spp,warmup_frames,frames,"
+    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,nearest_first,skip_behind_hit,node_layout,node_align,leaf_triangles,device,view,width,height,bounces,spp,warmup_frames,frames,"
                                "build_time_ms,blas_count,nodes,leaves,size_mb_cpu,size_mb_gpu,max_depth,avg_leaf_triangles,sah_cost,"
                                "wide_nodes,wide_avg_children,wide_max_depth,wide_size_mb_cpu,wide_size_mb_gpu,collapse_ms,"
                                "render_ms_avg,render_ms_median,render_ms_min,render_ms_max,render_ms_stddev,frame_ms_avg,"
@@ -230,6 +236,7 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << (config_.nearest_first ? "on" : "off") << ","
          << (config_.skip_behind_hit ? "on" : "off") << ","
          << (config_.soa_nodes ? "soa" : "aos") << ","
+         << (config_.align_nodes ? "64" : "default") << ","
          << (config_.packed_leaf_triangles ? "packed" : "indexed") << ","
          << (config_.use_gpu ? "gpu" : "cpu") << ","
          << (config_.view.empty() ? "initial" : config_.view) << ","

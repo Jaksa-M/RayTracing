@@ -5,6 +5,10 @@
 #include <array>
 #include <unordered_map>
 #include <span>
+#include <memory>
+#include <new>
+#include <cstring>
+#include <type_traits>
 #include "vec3.h"
 #include "bvh_builder.h"
 #include "types.h"
@@ -13,6 +17,30 @@
 class MeshBufferManager;
 struct GUISettings;
 class Hittable;
+
+// Copy of an array that starts at a 64-byte boundary (start of a cache line).
+// Then a 128-byte BVH4 node always fills exactly 2 cache lines and a 256-byte BVH8 node 4, instead of 3 and 5.
+template <typename T>
+class CacheAlignedArray {
+public:
+	static constexpr std::size_t ALIGNMENT = 64;
+
+	void assign(std::span<const T> src) {
+		static_assert(std::is_trivially_copyable_v<T>);
+		data_.reset(static_cast<T*>(::operator new(src.size_bytes(), std::align_val_t(ALIGNMENT))));
+		std::memcpy(data_.get(), src.data(), src.size_bytes());
+		size_ = src.size();
+	}
+	std::span<const T> span() const { return {data_.get(), size_}; }
+	bool empty() const { return size_ == 0; }
+
+private:
+	struct Free {
+		void operator()(T* p) const { ::operator delete(p, std::align_val_t(ALIGNMENT)); }
+	};
+	std::unique_ptr<T, Free> data_;
+	std::size_t size_ = 0;
+};
 
 class BVHManager {
 public:
@@ -46,6 +74,11 @@ private:
 		std::vector<WideBLASNodeSoA<4>> bvh4_soa_nodes; // same wide nodes in SoA layout
 		std::vector<WideBLASNodeSoA<8>> bvh8_soa_nodes;
 		std::vector<float> packed_leaf_vertices; // 3 vertices of every triangle, in leaf order (no index lookup)
+		// Same wide nodes starting at a 64-byte boundary, made only when node alignment is on
+		CacheAlignedArray<WideBLASNode<4>> bvh4_aligned;
+		CacheAlignedArray<WideBLASNode<8>> bvh8_aligned;
+		CacheAlignedArray<WideBLASNodeSoA<4>> bvh4_soa_aligned;
+		CacheAlignedArray<WideBLASNodeSoA<8>> bvh8_soa_aligned;
 	};
 	std::unordered_map<MeshHandle, BVHInfo> bvh_info_;
 
