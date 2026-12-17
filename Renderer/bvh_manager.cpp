@@ -221,6 +221,16 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
         collapseBLAS<8>(nodes, bvh_info_[mesh_handle].bvh8_nodes, blas_stats_.bvh8);
         toSoA<4>(bvh_info_[mesh_handle].bvh4_nodes, bvh_info_[mesh_handle].bvh4_soa_nodes);
         toSoA<8>(bvh_info_[mesh_handle].bvh8_nodes, bvh_info_[mesh_handle].bvh8_soa_nodes);
+
+        // Indices are already in leaf order after the build, so copying the vertices in index order
+        // puts the triangles of every leaf next to each other (9 floats per triangle)
+        std::vector<float>& packed = bvh_info_[mesh_handle].packed_leaf_vertices;
+        packed.resize(indices.size() * 3);
+        for (size_t i = 0; i < indices.size(); i++) {
+            packed[i * 3 + 0] = vertices[indices[i] * 3 + 0];
+            packed[i * 3 + 1] = vertices[indices[i] * 3 + 1];
+            packed[i * 3 + 2] = vertices[indices[i] * 3 + 2];
+        }
     }
 }
 
@@ -266,6 +276,13 @@ std::span<const WideBLASNodeSoA<4>> BVHManager::getBLAS4SoANodes(MeshHandle mesh
 std::span<const WideBLASNodeSoA<8>> BVHManager::getBLAS8SoANodes(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
         return std::span(it->second.bvh8_soa_nodes);
+    }
+    return {};
+}
+
+std::span<const float> BVHManager::getPackedLeafVertices(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.packed_leaf_vertices);
     }
     return {};
 }
