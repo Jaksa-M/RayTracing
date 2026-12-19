@@ -50,6 +50,9 @@ private:
     std::span<const WideBLASNode<8>> bvh8_nodes_;
     std::span<const WideBLASNodeSoA<4>> bvh4_soa_nodes_; // same nodes in SoA layout
     std::span<const WideBLASNodeSoA<8>> bvh8_soa_nodes_;
+    std::span<const BLASNodePtr> bvh_ptr_nodes_; // same nodes with child addresses, empty unless the pointer layout is chosen
+    std::span<const WideBLASNodePtr<4>> bvh4_ptr_nodes_;
+    std::span<const WideBLASNodePtr<8>> bvh8_ptr_nodes_;
     std::span<const float> packed_leaf_vertices_; // triangle vertices in leaf order, 9 floats per triangle
 };
 #endif

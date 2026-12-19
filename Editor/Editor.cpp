@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         gui_settings->sah_traversal_cost = benchmark_config.traversal_cost;
         gui_settings->nearest_first = benchmark_config.nearest_first;
         gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
-        gui_settings->soa_nodes = benchmark_config.soa_nodes;
+        gui_settings->node_layout = benchmark_config.node_layout;
         gui_settings->node_order = benchmark_config.node_order;
         gui_settings->align_nodes = benchmark_config.align_nodes;
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
@@ -497,12 +497,15 @@ int main(int argc, char** argv) {
                 active_scene->rebuildBVH();
             }
 
-            // How BVH4/BVH8 nodes store the child boxes on CPU, both layouts are built, so switching is instant
-            const char* node_layouts[] = {"AoS", "SoA"};
-            int32 node_layout_index = gui_settings->soa_nodes ? 1 : 0;
+            // How CPU nodes are stored: AoS, SoA (BVH4/BVH8) or AoS with child addresses instead of indices.
+            // AoS and SoA are always built, so switching between them is instant, the pointer copies are made only when chosen
+            const char* node_layouts[] = {"AoS", "SoA", "AoS ptr"};
+            int32 node_layout_index = static_cast<int32>(gui_settings->node_layout);
             ImGui::SetNextItemWidth(80);
             if (ImGui::Combo("Node layout", &node_layout_index, node_layouts, IM_ARRAYSIZE(node_layouts))) {
-                gui_settings->soa_nodes = node_layout_index == 1;
+                NodeLayout old_layout = gui_settings->node_layout;
+                gui_settings->node_layout = static_cast<NodeLayout>(node_layout_index);
+                if (old_layout == NodeLayout::AOS_POINTERS || gui_settings->node_layout == NodeLayout::AOS_POINTERS) active_scene->rebuildBVH();
             }
             ImGui::SameLine();
 
@@ -658,10 +661,11 @@ int main(int argc, char** argv) {
             ImGui::Text("RTMeshes count: %u", statistics->rt_mesh_cnt);
 
             const BLASStats& blas_stats = bvh_manager->getBLASStats();
+            bool pointer_nodes = gui_settings->node_layout == NodeLayout::AOS_POINTERS; // CPU sizes of the nodes in use
             ImGui::Text("BLAS build time: %.1f ms", blas_stats.build_time_ms);
             ImGui::Text("BLAS count: %u", blas_stats.blas_cnt);
             ImGui::Text("BLAS nodes: %llu (leaves: %llu)", blas_stats.node_cnt, blas_stats.leaf_cnt);
-            ImGui::Text("BLAS size: %.2f MB CPU, %.2f MB GPU", blas_stats.node_cnt * sizeof(BLASNode) / (1024.0 * 1024.0),
+            ImGui::Text("BLAS size: %.2f MB CPU, %.2f MB GPU", blas_stats.node_cnt * cpuBLASNodeSize(2, pointer_nodes) / (1024.0 * 1024.0),
                         blas_stats.node_cnt * sizeof(GPUBLASNode) / (1024.0 * 1024.0));
             ImGui::Text("BLAS max depth: %u", blas_stats.max_depth);
             ImGui::Text("Avg triangles per leaf: %.2f", blas_stats.leaf_cnt ? double(blas_stats.leaf_triangle_cnt) / blas_stats.leaf_cnt : 0.0);
@@ -683,8 +687,8 @@ int main(int argc, char** argv) {
                             stats.node_cnt * gpu_node_size / (1024.0 * 1024.0));
                 ImGui::Text("%s max depth: %u, collapse: %.1f ms", name, stats.max_depth, stats.collapse_time_ms);
             };
-            wideStatsText("BVH4", blas_stats.bvh4, sizeof(WideBLASNode<4>), 4 * sizeof(GPUWideBLASChild));
-            wideStatsText("BVH8", blas_stats.bvh8, sizeof(WideBLASNode<8>), 8 * sizeof(GPUWideBLASChild));
+            wideStatsText("BVH4", blas_stats.bvh4, cpuBLASNodeSize(4, pointer_nodes), 4 * sizeof(GPUWideBLASChild));
+            wideStatsText("BVH8", blas_stats.bvh8, cpuBLASNodeSize(8, pointer_nodes), 8 * sizeof(GPUWideBLASChild));
 
             ImGui::End();
         }

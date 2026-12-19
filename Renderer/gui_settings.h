@@ -12,7 +12,7 @@ struct GUISettings {
     float sah_traversal_cost = 1.0f; // cost of visiting a node, compared to testing one triangle
     bool nearest_first = true; // traversal visits the nearer child first
     bool skip_behind_hit = true; // traversal skips boxes that start behind the closest hit so far
-    bool soa_nodes = false; // CPU BVH4/BVH8 traversal uses nodes in SoA layout instead of AoS
+    NodeLayout node_layout = NodeLayout::AOS; // how CPU BLAS nodes are stored (AoS, SoA or AoS with pointers)
     NodeOrder node_order = NodeOrder::DEPTH_FIRST; // order of BLAS nodes in memory (CPU and GPU)
     bool align_nodes = false; // CPU BVH4/BVH8 nodes start at a 64-byte boundary (cache line)
     bool packed_leaf_triangles = false; // CPU leaves read a copy of their triangle vertices stored next to each other, no index lookup

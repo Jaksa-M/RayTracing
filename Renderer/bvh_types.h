@@ -3,6 +3,7 @@
 
 #include "vec3.h"
 #include "types.h"
+#include <cstdint>
 
 class Hittable; // Had to put it because of TLASNode
 
@@ -10,6 +11,8 @@ class Hittable; // Had to put it because of TLASNode
 constexpr uint32 BLAS_TRAVERSAL_STACK_SIZE = 64;
 
 struct BLASNode {
+    using Ref = uint32; // children are found by their index in the node array
+
     vec3 aabb_min, aabb_max;
     uint32 left_child, right_child;
     uint32 first_triangle_index, triangle_cnt;
@@ -23,6 +26,8 @@ template <uint32 N>
 struct WideBLASNode {
     static constexpr uint32 WIDTH = N;
     static constexpr uint32 EMPTY = ~0u; // child slot is not used
+
+    using Ref = uint32;
 
     vec3 child_aabb_min[N], child_aabb_max[N];
     uint32 child[N];        // inner child: index of its node, leaf child: index of its first triangle, EMPTY: no child
@@ -39,6 +44,8 @@ struct WideBLASNode {
 
     bool isEmpty(uint32 i) const { return child[i] == EMPTY; }
     bool isLeaf(uint32 i) const { return triangle_cnt[i] > 0; }
+    Ref childNode(uint32 i) const { return child[i]; }
+    uint32 firstTriangle(uint32 i) const { return child[i]; }
 };
 
 // Same node as WideBLASNode, but in SoA layout: every box coordinate has its own array (min_x holds the min x of all children).
@@ -47,6 +54,7 @@ template <uint32 N>
 struct WideBLASNodeSoA {
     static constexpr uint32 WIDTH = N;
     static constexpr uint32 EMPTY = ~0u;
+    using Ref = uint32;
 
     float min_x[N], min_y[N], min_z[N];
     float max_x[N], max_y[N], max_z[N];
@@ -55,7 +63,49 @@ struct WideBLASNodeSoA {
 
     bool isEmpty(uint32 i) const { return child[i] == EMPTY; }
     bool isLeaf(uint32 i) const { return triangle_cnt[i] > 0; }
+    Ref childNode(uint32 i) const { return child[i]; }
+    uint32 firstTriangle(uint32 i) const { return child[i]; }
 };
+
+// Same tree as BLASNode, but a node stores the addresses of its children instead of their indices.
+// No index math is needed to find a child, but the node is bigger (48 bytes instead of 40)
+struct BLASNodePtr {
+    using Ref = const BLASNodePtr*;
+
+    vec3 aabb_min, aabb_max;
+    const BLASNodePtr* left_child;
+    const BLASNodePtr* right_child;
+    uint32 first_triangle_index, triangle_cnt;
+
+    bool isLeaf() const { return triangle_cnt > 0; }
+};
+
+// Same node as WideBLASNode (AoS), but an inner child is stored as the address of its node.
+// A child slot is 8 bytes instead of 4, so BVH4 nodes are 144 bytes instead of 128 and BVH8 nodes 288 instead of 256
+template <uint32 N>
+struct WideBLASNodePtr {
+    static constexpr uint32 WIDTH = N;
+    static constexpr uintptr_t EMPTY = ~uintptr_t(0);
+    using Ref = const WideBLASNodePtr*;
+
+    vec3 child_aabb_min[N], child_aabb_max[N];
+    uintptr_t child[N];     // inner child: address of its node, leaf child: index of its first triangle, EMPTY: no child
+    uint32 triangle_cnt[N]; // 0 for inner child, > 0 for leaf child
+
+    bool isEmpty(uint32 i) const { return child[i] == EMPTY; }
+    bool isLeaf(uint32 i) const { return triangle_cnt[i] > 0; }
+    Ref childNode(uint32 i) const { return reinterpret_cast<Ref>(child[i]); }
+    uint32 firstTriangle(uint32 i) const { return static_cast<uint32>(child[i]); }
+};
+
+// Size of one CPU BLAS node for a BVH width, SoA nodes are as big as AoS nodes, pointer nodes are bigger
+constexpr size_t cpuBLASNodeSize(uint32 width, bool pointer_nodes) {
+    switch (width) {
+    case 4: return pointer_nodes ? sizeof(WideBLASNodePtr<4>) : sizeof(WideBLASNode<4>);
+    case 8: return pointer_nodes ? sizeof(WideBLASNodePtr<8>) : sizeof(WideBLASNode<8>);
+    default: return pointer_nodes ? sizeof(BLASNodePtr) : sizeof(BLASNode);
+    }
+}
 
 struct TLASNode {
     vec3 aabb_min, aabb_max;
