@@ -200,6 +200,7 @@ int main(int argc, char** argv) {
         gui_settings->nearest_first = benchmark_config.nearest_first;
         gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
         gui_settings->soa_nodes = benchmark_config.soa_nodes;
+        gui_settings->node_order = benchmark_config.node_order;
         gui_settings->align_nodes = benchmark_config.align_nodes;
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
         gui_settings->use_gpu = benchmark_config.use_gpu;
@@ -475,6 +476,7 @@ int main(int argc, char** argv) {
             // Children per BLAS node
             const char* bvh_widths[] = {"2", "4", "8"};
             int32 bvh_width_index = gui_settings->bvh_width == 8 ? 2 : (gui_settings->bvh_width == 4 ? 1 : 0);
+            ImGui::SetNextItemWidth(80);
             if (ImGui::Combo("BVH width", &bvh_width_index, bvh_widths, IM_ARRAYSIZE(bvh_widths))) {
                 gui_settings->bvh_width = 2u << bvh_width_index; // 2, 4 or 8
                 if (gui_settings->use_gpu && !gui_settings->use_tiny_bvh) {
@@ -483,6 +485,16 @@ int main(int argc, char** argv) {
                     comp_shader = createComputeShader();
                     count_shader.reset();
                 }
+            }
+            ImGui::SameLine();
+
+            // Order of BLAS nodes in memory (depth-first, breadth-first or random), same tree, changing it builds the BVH again
+            const char* node_orders[] = {"DFS", "BFS", "random"};
+            int32 node_order_index = static_cast<int32>(gui_settings->node_order);
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::Combo("node order", &node_order_index, node_orders, IM_ARRAYSIZE(node_orders))) {
+                gui_settings->node_order = static_cast<NodeOrder>(node_order_index);
+                active_scene->rebuildBVH();
             }
 
             // How BVH4/BVH8 nodes store the child boxes on CPU, both layouts are built, so switching is instant

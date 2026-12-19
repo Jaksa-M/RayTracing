@@ -18,7 +18,14 @@ enum class BVHTechnique {
     BINNED_SAH
 };
 
-enum class MeshColor { 
+// Order of BLAS nodes in memory, the tree itself is the same
+enum class NodeOrder {
+    DEPTH_FIRST,   // build order: a node, then its whole subtree
+    BREADTH_FIRST, // level by level
+    RANDOM         // shuffled with a fixed seed, the worst case for memory locality
+};
+
+enum class MeshColor {
     MATERIAL,
     GEOMETRIC_NORMAL,
     SHADING_NORMAL,
