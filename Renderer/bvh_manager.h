@@ -57,6 +57,9 @@ public:
 	std::span<const WideBLASNodeSoA<4>> getBLAS4SoANodes(MeshHandle mesh_handle) const;
 	std::span<const WideBLASNodeSoA<8>> getBLAS8SoANodes(MeshHandle mesh_handle) const;
 	std::span<const float> getPackedLeafVertices(MeshHandle mesh_handle) const;
+	std::span<const BLASNodePtr> getBLASPtrNodes(MeshHandle mesh_handle) const; // empty unless the pointer layout was chosen
+	std::span<const WideBLASNodePtr<4>> getBLAS4PtrNodes(MeshHandle mesh_handle) const;
+	std::span<const WideBLASNodePtr<8>> getBLAS8PtrNodes(MeshHandle mesh_handle) const;
 	std::span<const TLASNode> getTLASNodes() const;
 
 	const GUISettings* getSettings() const { return settings_; }
@@ -79,6 +82,11 @@ private:
 		CacheAlignedArray<WideBLASNode<8>> bvh8_aligned;
 		CacheAlignedArray<WideBLASNodeSoA<4>> bvh4_soa_aligned;
 		CacheAlignedArray<WideBLASNodeSoA<8>> bvh8_soa_aligned;
+		// Same nodes with child addresses instead of indices, made only when the pointer layout is chosen.
+		// The addresses point into these vectors, so they must never be resized after the build
+		std::vector<BLASNodePtr> bvh_ptr_nodes;
+		std::vector<WideBLASNodePtr<4>> bvh4_ptr_nodes;
+		std::vector<WideBLASNodePtr<8>> bvh8_ptr_nodes;
 	};
 	std::unordered_map<MeshHandle, BVHInfo> bvh_info_;
 

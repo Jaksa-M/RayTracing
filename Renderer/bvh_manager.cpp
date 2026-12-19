@@ -207,6 +207,36 @@ static void reorderNodes(std::vector<Node>& nodes, NodeOrder order) {
     nodes = std::move(reordered);
 }
 
+// Copies the nodes and stores each inner child as the address of its node instead of its index (same tree, same order).
+// The size is set first, so the addresses taken while copying stay valid
+static void toPointers(const std::vector<BLASNode>& nodes, std::vector<BLASNodePtr>& ptr_nodes) {
+    ptr_nodes.resize(nodes.size());
+    for (size_t n = 0; n < nodes.size(); n++) {
+        BLASNodePtr& p = ptr_nodes[n];
+        p.aabb_min = nodes[n].aabb_min;
+        p.aabb_max = nodes[n].aabb_max;
+        p.left_child = nodes[n].isLeaf() ? nullptr : &ptr_nodes[nodes[n].left_child];
+        p.right_child = nodes[n].isLeaf() ? nullptr : &ptr_nodes[nodes[n].right_child];
+        p.first_triangle_index = nodes[n].first_triangle_index;
+        p.triangle_cnt = nodes[n].triangle_cnt;
+    }
+}
+template <uint32 N>
+static void toPointers(const std::vector<WideBLASNode<N>>& nodes, std::vector<WideBLASNodePtr<N>>& ptr_nodes) {
+    ptr_nodes.resize(nodes.size());
+    for (size_t n = 0; n < nodes.size(); n++) {
+        for (uint32 i = 0; i < N; i++) {
+            WideBLASNodePtr<N>& p = ptr_nodes[n];
+            p.child_aabb_min[i] = nodes[n].child_aabb_min[i];
+            p.child_aabb_max[i] = nodes[n].child_aabb_max[i];
+            p.triangle_cnt[i] = nodes[n].triangle_cnt[i];
+            if (nodes[n].isEmpty(i)) p.child[i] = WideBLASNodePtr<N>::EMPTY;
+            else if (nodes[n].isLeaf(i)) p.child[i] = nodes[n].child[i]; // leaf: first triangle index, as before
+            else p.child[i] = reinterpret_cast<uintptr_t>(&ptr_nodes[nodes[n].child[i]]);
+        }
+    }
+}
+
 // Copies the wide nodes into SoA layout, the tree stays the same
 template <uint32 N>
 static void toSoA(const std::vector<WideBLASNode<N>>& nodes, std::vector<WideBLASNodeSoA<N>>& soa_nodes) {
@@ -300,6 +330,14 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
             packed[i * 3 + 2] = vertices[indices[i] * 3 + 2];
         }
 
+        // Copies with child addresses instead of indices (only when the pointer layout is chosen)
+        if (settings_->node_layout == NodeLayout::AOS_POINTERS) {
+            BVHInfo& info = bvh_info_[mesh_handle];
+            toPointers(info.bvh_nodes, info.bvh_ptr_nodes);
+            toPointers<4>(info.bvh4_nodes, info.bvh4_ptr_nodes);
+            toPointers<8>(info.bvh8_nodes, info.bvh8_ptr_nodes);
+        }
+
         // Copies of the wide nodes that start at a 64-byte boundary (only when node alignment is on)
         if (settings_->align_nodes) {
             BVHInfo& info = bvh_info_[mesh_handle];
@@ -366,6 +404,27 @@ std::span<const WideBLASNodeSoA<8>> BVHManager::getBLAS8SoANodes(MeshHandle mesh
 std::span<const float> BVHManager::getPackedLeafVertices(MeshHandle mesh_handle) const {
     if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
         return std::span(it->second.packed_leaf_vertices);
+    }
+    return {};
+}
+
+std::span<const BLASNodePtr> BVHManager::getBLASPtrNodes(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.bvh_ptr_nodes);
+    }
+    return {};
+}
+
+std::span<const WideBLASNodePtr<4>> BVHManager::getBLAS4PtrNodes(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.bvh4_ptr_nodes);
+    }
+    return {};
+}
+
+std::span<const WideBLASNodePtr<8>> BVHManager::getBLAS8PtrNodes(MeshHandle mesh_handle) const {
+    if (auto it = bvh_info_.find(mesh_handle); it != bvh_info_.end()) {
+        return std::span(it->second.bvh8_ptr_nodes);
     }
     return {};
 }

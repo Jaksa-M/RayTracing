@@ -12,7 +12,7 @@
 static void printBenchmarkUsage() {
     std::cerr << "Usage: Editor.exe --benchmark --obj <file.obj> [--scale 1] [--method midpoint|sah|binned_sah] [--device cpu|gpu]\n"
                  "                  [--bvh-width 2|4|8] [--max-leaf 2] [--adaptive-leaves off|on] [--traversal-cost 1] [--nearest-first on|off]\n"
-                 "                  [--skip-behind-hit on|off] [--node-layout aos|soa] [--node-align default|64]\n"
+                 "                  [--skip-behind-hit on|off] [--node-layout aos|soa|aos_ptr] [--node-align default|64]\n"
                  "                  [--leaf-triangles indexed|packed] [--node-order dfs|bfs|random]\n"
                  "                  [--view <camera preset>] [--width 1024] [--height 768] [--bounces 3] [--spp 1]\n"
                  "                  [--warmup 10] [--frames 100] [--out ../Benchmarks/results.csv]\n";
@@ -24,6 +24,16 @@ static const char* techniqueName(BVHTechnique technique) {
     case BVHTechnique::MIDPOINT_SPLIT: return "midpoint";
     case BVHTechnique::SAH: return "sah";
     case BVHTechnique::BINNED_SAH: return "binned_sah";
+    }
+    return "unknown";
+}
+
+// Same names as the --node-layout values
+static const char* nodeLayoutName(NodeLayout layout) {
+    switch (layout) {
+    case NodeLayout::AOS: return "aos";
+    case NodeLayout::SOA: return "soa";
+    case NodeLayout::AOS_POINTERS: return "aos_ptr";
     }
     return "unknown";
 }
@@ -91,9 +101,10 @@ bool parseBenchmarkArgs(int argc, char** argv, BenchmarkConfig& config) {
                 else throw std::invalid_argument("skip behind hit must be on or off");
             }
             else if (arg == "--node-layout") {
-                if (value == "aos") config.soa_nodes = false;
-                else if (value == "soa") config.soa_nodes = true;
-                else throw std::invalid_argument("node layout must be aos or soa");
+                if (value == "aos") config.node_layout = NodeLayout::AOS;
+                else if (value == "soa") config.node_layout = NodeLayout::SOA;
+                else if (value == "aos_ptr") config.node_layout = NodeLayout::AOS_POINTERS;
+                else throw std::invalid_argument("node layout must be aos, soa or aos_ptr");
             }
             else if (arg == "--node-align") {
                 if (value == "default") config.align_nodes = false;
@@ -225,12 +236,13 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
 
     auto [render_min, render_max] = std::minmax_element(render_times_.begin(), render_times_.end());
     double mb = 1024.0 * 1024.0;
+    bool pointers = config_.node_layout == NodeLayout::AOS_POINTERS; // pointer nodes are bigger and are never aligned
 
     // Wide BLAS columns are empty for the binary BLAS
     std::string wide_columns = ",,,,,";
     if (config_.bvh_width != 2) {
         const WideBLASStats& wide = config_.bvh_width == 4 ? blas_stats.bvh4 : blas_stats.bvh8;
-        size_t node_size = config_.bvh_width == 4 ? sizeof(WideBLASNode<4>) : sizeof(WideBLASNode<8>);
+        size_t node_size = cpuBLASNodeSize(config_.bvh_width, pointers);
         std::ostringstream ss;
         ss << wide.node_cnt << ","
            << (wide.node_cnt ? double(wide.child_cnt) / wide.node_cnt : 0.0) << ","
@@ -251,8 +263,8 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << config_.traversal_cost << ","
          << (config_.nearest_first ? "on" : "off") << ","
          << (config_.skip_behind_hit ? "on" : "off") << ","
-         << (config_.soa_nodes ? "soa" : "aos") << ","
-         << (config_.align_nodes ? "64" : "default") << ","
+         << nodeLayoutName(config_.node_layout) << ","
+         << (config_.align_nodes && !pointers ? "64" : "default") << ","
          << (config_.packed_leaf_triangles ? "packed" : "indexed") << ","
          << nodeOrderName(config_.node_order) << ","
          << (config_.use_gpu ? "gpu" : "cpu") << ","
@@ -264,7 +276,7 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << blas_stats.blas_cnt << ","
          << blas_stats.node_cnt << ","
          << blas_stats.leaf_cnt << ","
-         << blas_stats.node_cnt * sizeof(BLASNode) / mb << ","
+         << blas_stats.node_cnt * cpuBLASNodeSize(2, pointers) / mb << ","
          << blas_stats.node_cnt * sizeof(GPUBLASNode) / mb << ","
          << blas_stats.max_depth << ","
          << (blas_stats.leaf_cnt ? double(blas_stats.leaf_triangle_cnt) / blas_stats.leaf_cnt : 0.0) << ","

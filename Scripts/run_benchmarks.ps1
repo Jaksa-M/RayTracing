@@ -9,6 +9,7 @@
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NearestFirst on,off
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NearestFirst on,off -SkipBehindHit on,off
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -Widths 4,8 -NodeLayouts aos,soa
+#   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -NodeLayouts aos,aos_ptr
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -LeafTriangles indexed,packed
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -Widths 4,8 -NodeAlign default,64
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NodeOrders dfs,bfs,random
@@ -28,7 +29,7 @@ param(
     [string[]]$TraversalCosts = @("1"),   # SAH node costs used with adaptive leaves "on", "off" always runs with 1
     [string[]]$NearestFirst = @("on"),    # "off" visits children in stored order instead of nearest first
     [string[]]$SkipBehindHit = @("on"),   # "off" also visits boxes that are behind the closest hit so far
-    [string[]]$NodeLayouts = @("aos"),    # "soa" stores BVH4/BVH8 child boxes as one array per coordinate (CPU only)
+    [string[]]$NodeLayouts = @("aos"),    # "soa" stores BVH4/BVH8 child boxes as one array per coordinate, "aos_ptr" finds children by address (CPU only)
     [string[]]$NodeAlign = @("default"),  # "64" starts BVH4/BVH8 node arrays at a cache line boundary (CPU only)
     [string[]]$NodeOrders = @("dfs"),     # order of BLAS nodes in memory: dfs (build order), bfs (level by level), random (CPU and GPU)
     [string[]]$LeafTriangles = @("indexed"), # "packed" stores the triangle vertices of every leaf next to each other (CPU only)
@@ -83,7 +84,7 @@ foreach ($a in $AdaptiveLeaves) { if ($a -notin @("off", "on")) { $problems += "
 foreach ($c in $TraversalCosts) { if ($c -notmatch "^[0-9]+(\.[0-9]+)?$") { $problems += "Wrong traversal cost '$c' (number like 0.5)" } }
 foreach ($n in $NearestFirst) { if ($n -notin @("on", "off")) { $problems += "Unknown nearest first value '$n' (on, off)" } }
 foreach ($s in $SkipBehindHit) { if ($s -notin @("on", "off")) { $problems += "Unknown skip behind hit value '$s' (on, off)" } }
-foreach ($l in $NodeLayouts) { if ($l -notin @("aos", "soa")) { $problems += "Unknown node layout '$l' (aos, soa)" } }
+foreach ($l in $NodeLayouts) { if ($l -notin @("aos", "soa", "aos_ptr")) { $problems += "Unknown node layout '$l' (aos, soa, aos_ptr)" } }
 foreach ($a in $NodeAlign) { if ($a -notin @("default", "64")) { $problems += "Unknown node align '$a' (default, 64)" } }
 foreach ($o in $NodeOrders) { if ($o -notin @("dfs", "bfs", "random")) { $problems += "Unknown node order '$o' (dfs, bfs, random)" } }
 foreach ($l in $LeafTriangles) { if ($l -notin @("indexed", "packed")) { $problems += "Unknown leaf triangles value '$l' (indexed, packed)" } }
@@ -130,8 +131,10 @@ for ($r = 1; $r -le $Repeats; $r++) {
         foreach ($method in $Methods) {
             foreach ($device in $Devices) {
                 foreach ($bvh_width in $Widths) {
-                    # Node layout and align change only CPU BVH4/BVH8, other runs are done once with the defaults
-                    $layouts = if ($device -eq "gpu" -or $bvh_width -eq "2") { @("aos") } else { $NodeLayouts }
+                    # Node layout and align change only CPU BVH4/BVH8 (BVH2 has AoS and AoS with pointers), other runs use the defaults
+                    $layouts = if ($device -eq "gpu") { @("aos") }
+                                elseif ($bvh_width -eq "2") { @($NodeLayouts | ForEach-Object { if ($_ -eq "soa") { "aos" } else { $_ } } | Select-Object -Unique) }
+                                else { $NodeLayouts }
                     $aligns = if ($device -eq "gpu" -or $bvh_width -eq "2") { @("default") } else { $NodeAlign }
                     $leaf_modes = if ($device -eq "gpu") { @("indexed") } else { $LeafTriangles } # GPU has its own format
                     foreach ($leaf_size in $LeafSizes) {
@@ -140,7 +143,9 @@ for ($r = 1; $r -le $Repeats; $r++) {
                             foreach ($nearest in $NearestFirst) {
                                 foreach ($skip in $SkipBehindHit) {
                                     foreach ($layout in $layouts) {
-                                        foreach ($align in $aligns) {
+                                        # Align 64 has no effect on pointer nodes, so they run only with the default
+                                        $layout_aligns = if ($layout -eq "aos_ptr") { @("default") } else { $aligns }
+                                        foreach ($align in $layout_aligns) {
                                             foreach ($leaf_mode in $leaf_modes) {
                                                 foreach ($order in $NodeOrders) {
                                                     foreach ($view in $views) {
@@ -168,7 +173,7 @@ function Get-RunLabel($run) {
     $adaptive = if ($run.Adaptive -eq "on") { " adaptive cost$($run.Cost)" } else { "" }
     $nearest = if ($run.Nearest -eq "off") { " unordered" } else { "" }
     $skip = if ($run.Skip -eq "off") { " noskip" } else { "" }
-    $layout = if ($run.Layout -eq "soa") { " soa" } else { "" }
+    $layout = if ($run.Layout -ne "aos") { " $($run.Layout)" } else { "" }
     $align = if ($run.Align -eq "64") { " align64" } else { "" }
     $packed = if ($run.LeafTriangles -eq "packed") { " packed" } else { "" }
     $order = if ($run.Order -ne "dfs") { " $($run.Order)" } else { "" }

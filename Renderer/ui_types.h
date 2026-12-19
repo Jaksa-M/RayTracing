@@ -18,6 +18,13 @@ enum class BVHTechnique {
     BINNED_SAH
 };
 
+// How CPU BLAS nodes are stored, the tree itself is the same
+enum class NodeLayout {
+    AOS,         // child boxes one after another, children found by index
+    SOA,         // one array per box coordinate (BVH4/BVH8 only, BVH2 uses AoS)
+    AOS_POINTERS // like AoS, but children found by their address
+};
+
 // Order of BLAS nodes in memory, the tree itself is the same
 enum class NodeOrder {
     DEPTH_FIRST,   // build order: a node, then its whole subtree

@@ -20,7 +20,7 @@ struct BenchmarkConfig {
     float traversal_cost = 1.0f; // SAH node cost, testing a triangle costs 1
     bool nearest_first = true;
     bool skip_behind_hit = true;
-    bool soa_nodes = false; // CPU BVH4/BVH8 node layout, AoS or SoA
+    NodeLayout node_layout = NodeLayout::AOS; // CPU node layout: AoS, SoA (BVH4/BVH8) or AoS with pointers
     NodeOrder node_order = NodeOrder::DEPTH_FIRST; // order of BLAS nodes in memory
     bool align_nodes = false; // CPU BVH4/BVH8 nodes start at a 64-byte boundary
     bool packed_leaf_triangles = false; // CPU leaf triangles through the index buffer, or packed in leaf order
