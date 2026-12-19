@@ -7,6 +7,8 @@
 #include <algorithm> // for std::max
 #include <iostream>
 #include <chrono>
+#include <numeric> // for std::iota
+#include <random>
 
 // How much work a random ray needs in this tree (lower is better).
 // Bigger nodes are hit more often, so each node counts by its area compared to the root.
@@ -142,6 +144,69 @@ static void collapseBLAS(const std::vector<BLASNode>& nodes, std::vector<WideBLA
     stats.max_depth = std::max(stats.max_depth, max_depth);
 }
 
+// Indices of the child nodes of a node (leaf children and empty slots have no node)
+static void innerChildren(const BLASNode& node, std::vector<uint32>& children) {
+    if (node.isLeaf()) return;
+    children.push_back(node.left_child);
+    children.push_back(node.right_child);
+}
+template <uint32 N>
+static void innerChildren(const WideBLASNode<N>& node, std::vector<uint32>& children) {
+    for (uint32 i = 0; i < N; i++) {
+        if (!node.isEmpty(i) && !node.isLeaf(i)) children.push_back(node.child[i]);
+    }
+}
+
+// Changes child indices to the new positions of the nodes
+static void remapChildren(BLASNode& node, const std::vector<uint32>& new_index) {
+    if (node.isLeaf()) return;
+    node.left_child = new_index[node.left_child];
+    node.right_child = new_index[node.right_child];
+}
+template <uint32 N>
+static void remapChildren(WideBLASNode<N>& node, const std::vector<uint32>& new_index) {
+    for (uint32 i = 0; i < N; i++) {
+        if (!node.isEmpty(i) && !node.isLeaf(i)) node.child[i] = new_index[node.child[i]];
+    }
+}
+
+// Puts the nodes in the chosen order. The root stays first and the tree stays the same, only the positions in memory change
+template <typename Node>
+static void reorderNodes(std::vector<Node>& nodes, NodeOrder order) {
+    if (order == NodeOrder::DEPTH_FIRST || nodes.size() < 2) return; // nodes are already built in depth-first order
+
+    std::vector<uint32> old_index; // old_index[k] = where the node that goes to position k is now
+    old_index.reserve(nodes.size());
+    if (order == NodeOrder::BREADTH_FIRST) {
+        old_index.push_back(0);
+        std::vector<uint32> children;
+        for (size_t k = 0; k < old_index.size(); k++) { // old_index is also the queue, it grows while it is read
+            children.clear();
+            innerChildren(nodes[old_index[k]], children);
+            old_index.insert(old_index.end(), children.begin(), children.end());
+        }
+        if (old_index.size() != nodes.size()) {
+            std::cerr << "WARNING: " << nodes.size() - old_index.size() << " BLAS nodes can't be reached from the root, order not changed\n";
+            return;
+        }
+    } else {
+        old_index.resize(nodes.size());
+        std::iota(old_index.begin(), old_index.end(), 0u);
+        std::mt19937 rng(12345); // fixed seed, so every build gives the same order
+        std::shuffle(old_index.begin() + 1, old_index.end(), rng);
+    }
+
+    std::vector<uint32> new_index(nodes.size());
+    for (uint32 k = 0; k < old_index.size(); k++) new_index[old_index[k]] = k;
+
+    std::vector<Node> reordered(nodes.size());
+    for (uint32 k = 0; k < old_index.size(); k++) {
+        reordered[k] = nodes[old_index[k]];
+        remapChildren(reordered[k], new_index);
+    }
+    nodes = std::move(reordered);
+}
+
 // Copies the wide nodes into SoA layout, the tree stays the same
 template <uint32 N>
 static void toSoA(const std::vector<WideBLASNode<N>>& nodes, std::vector<WideBLASNodeSoA<N>>& soa_nodes) {
@@ -195,6 +260,7 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
         }
         std::chrono::duration<double, std::milli> build_time = std::chrono::steady_clock::now() - start_time;
 
+        reorderNodes(bvh_info_[mesh_handle].bvh_nodes, settings_->node_order); // not counted as build time
         const std::vector<BLASNode>& nodes = bvh_info_[mesh_handle].bvh_nodes;
 
         // Traversal stack holds at most one node per level, so a deeper tree could lose nodes during traversal
@@ -219,6 +285,8 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
         // Wide versions of the same BLAS
         collapseBLAS<4>(nodes, bvh_info_[mesh_handle].bvh4_nodes, blas_stats_.bvh4);
         collapseBLAS<8>(nodes, bvh_info_[mesh_handle].bvh8_nodes, blas_stats_.bvh8);
+        reorderNodes(bvh_info_[mesh_handle].bvh4_nodes, settings_->node_order); // collapse always makes depth-first order
+        reorderNodes(bvh_info_[mesh_handle].bvh8_nodes, settings_->node_order);
         toSoA<4>(bvh_info_[mesh_handle].bvh4_nodes, bvh_info_[mesh_handle].bvh4_soa_nodes);
         toSoA<8>(bvh_info_[mesh_handle].bvh8_nodes, bvh_info_[mesh_handle].bvh8_soa_nodes);
 
