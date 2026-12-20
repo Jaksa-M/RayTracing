@@ -203,6 +203,7 @@ int main(int argc, char** argv) {
         gui_settings->node_order = benchmark_config.node_order;
         gui_settings->align_nodes = benchmark_config.align_nodes;
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
+        gui_settings->simd_box_tests = benchmark_config.simd_box_tests;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -521,8 +522,17 @@ int main(int argc, char** argv) {
             // How CPU leaves get their triangles: through the index buffer, or from a copy in leaf order (also built always)
             const char* leaf_triangle_modes[] = {"indexed", "packed"};
             int32 leaf_triangle_index = gui_settings->packed_leaf_triangles ? 1 : 0;
-            if (ImGui::Combo("Leaf storage (CPU)", &leaf_triangle_index, leaf_triangle_modes, IM_ARRAYSIZE(leaf_triangle_modes))) {
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::Combo("Leaf storage", &leaf_triangle_index, leaf_triangle_modes, IM_ARRAYSIZE(leaf_triangle_modes))) {
                 gui_settings->packed_leaf_triangles = leaf_triangle_index == 1;
+            }
+            ImGui::SameLine();
+            // BVH4/BVH8 child boxes tested one by one, or all at once with SSE/AVX, switching is instant
+            const char* box_test_modes[] = {"scalar", "SIMD"};
+            int32 box_test_index = gui_settings->simd_box_tests ? 1 : 0;
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::Combo("box test (CPU)", &box_test_index, box_test_modes, IM_ARRAYSIZE(box_test_modes))) {
+                gui_settings->simd_box_tests = box_test_index == 1;
             }
 
             // Max triangles in one BLAS leaf, changing it builds the BVH again
