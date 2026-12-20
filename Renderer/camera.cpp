@@ -5,6 +5,8 @@
 #include <vector>
 #include <array>
 #include <list>
+#include <atomic>
+#include <cstdlib>
 
 Camera::Camera(std::string name) : name_(name) {}
 
@@ -32,6 +34,12 @@ void Camera::render(const HittableList& world, std::vector<vec4>& image_data_acc
 
     if (settings.debug_rays == true && settings.freeze_camera == false) {
         rays_to_trace_intersection_.clear();
+    }
+
+    // Wavefront only does material colors, the other color modes and debug rays use the per pixel render below
+    if (settings.wavefront && settings.mesh_color == MeshColor::MATERIAL && !settings.debug_rays) {
+        renderWavefront(world, image_data_acc);
+        return;
     }
 
     // Computing the number of blocks dynamically
@@ -120,6 +128,133 @@ void Camera::render(const HittableList& world, std::vector<vec4>& image_data_acc
     else {
         render_block();
     }
+}
+
+// Random seed of one path at one bounce (bounce 0 makes the camera ray). A path gets the same random numbers
+// no matter which thread traces it or in which order, so wavefront runs with and without ray sorting trace the same rays
+static uint32 pathSeed(uint32 pixel, uint32 frame, uint32 bounce) {
+    uint32 h = pixel * 0x9E3779B9u ^ frame * 0x85EBCA6Bu ^ bounce * 0xC2B2AE35u;
+    h ^= h >> 16; h *= 0x7FEB352Du;
+    h ^= h >> 15; h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+
+// Calls work(chunk, begin, end) for every chunk of [0, count), on all threads when multithreading is on
+template <typename Work>
+static void forEachChunk(uint32 count, uint32 chunk_size, bool multithreading, Work&& work) {
+    uint32 chunk_cnt = (count + chunk_size - 1) / chunk_size;
+    std::atomic<uint32> next_chunk{0};
+    auto worker = [&]() {
+        for (uint32 c = next_chunk++; c < chunk_cnt; c = next_chunk++) {
+            work(c, c * chunk_size, std::min(count, (c + 1) * chunk_size));
+        }
+    };
+    // Same thread count as the per pixel render, this thread is one of them
+    uint32 thread_cnt = multithreading ? std::min(16u, std::max(1u, std::thread::hardware_concurrency())) : 1;
+    thread_cnt = std::min(thread_cnt, chunk_cnt);
+    std::vector<std::future<void>> helpers;
+    for (uint32 t = 1; t < thread_cnt; t++) helpers.push_back(std::async(std::launch::async, worker));
+    worker();
+    for (std::future<void>& h : helpers) h.get();
+}
+
+// Joins the rays made by the chunks into path_rays_, in chunk order
+void Camera::joinChunkRays(uint32 chunk_cnt) {
+    chunk_offsets_.resize(chunk_cnt);
+    uint32 total = 0;
+    for (uint32 c = 0; c < chunk_cnt; c++) {
+        chunk_offsets_[c] = total;
+        total += static_cast<uint32>(chunk_rays_[c].size());
+    }
+    path_rays_.resize(total);
+    forEachChunk(chunk_cnt, 1, settings_.multithreading, [&](uint32 c, uint32, uint32) {
+        std::copy(chunk_rays_[c].begin(), chunk_rays_[c].end(), path_rays_.begin() + chunk_offsets_[c]);
+    });
+}
+
+// Environment texture seen by a ray that hits nothing (same as in ray_color)
+color Camera::backgroundColor(const ray& r) const {
+    vec3 unit_direction = unit_vector(r.direction());
+    float u = (std::atan2(-unit_direction.z(), unit_direction.x()) + pi) / (2 * pi);
+    float v = std::acos(-unit_direction.y()) / pi;
+    return background_texture_->value(u, v) * settings_.environment_light;
+}
+
+// Wavefront render: first the camera rays of all pixels, then all rays of bounce 1, bounce 2 and so on.
+// Gives the same result as ray_color: light = emission + attenuation * (light of the next ray)
+void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image_data_acc) {
+    constexpr uint32 CHUNK_SIZE = 4096; // rays (or pixels) one thread takes at a time
+    const uint32 pixel_cnt = image_width * image_height;
+    const bool mt = settings_.multithreading;
+    frame_index_++;
+
+    path_radiance_.assign(pixel_cnt, color(0.0f, 0.0f, 0.0f));
+    pixel_traced_.assign(pixel_cnt, 0);
+
+    // Camera rays, block by block (same blocks as the per pixel render), so the unsorted order is as coherent as there
+    const uint32 block_size = settings_.block_size;
+    const uint32 blocks_x = (image_width + block_size - 1) / block_size;
+    const uint32 block_cnt = blocks_x * ((image_height + block_size - 1) / block_size);
+    const uint32 blocks_per_chunk = std::max(1u, CHUNK_SIZE / (block_size * block_size));
+    uint32 chunk_cnt = (block_cnt + blocks_per_chunk - 1) / blocks_per_chunk;
+    if (chunk_rays_.size() < chunk_cnt) chunk_rays_.resize(chunk_cnt);
+    forEachChunk(block_cnt, blocks_per_chunk, mt, [&](uint32 c, uint32 first_block, uint32 end_block) {
+        std::vector<PathRay>& out = chunk_rays_[c];
+        out.clear();
+        for (uint32 b = first_block; b < end_block; b++) {
+            uint32 start_x = (b % blocks_x) * block_size;
+            uint32 start_y = (b / blocks_x) * block_size;
+            for (uint32 j = start_y; j < std::min(start_y + block_size, image_height); j++) {
+                for (uint32 i = start_x; i < std::min(start_x + block_size, image_width); i++) {
+                    uint32 p = j * image_width + i;
+                    std::srand(pathSeed(p, frame_index_, 0));
+                    if (random_double(0.0f, 1.0f) > settings_.trace_percentage) continue; // same pixel skipping as the per pixel render
+                    pixel_traced_[p] = 1;
+                    out.push_back({get_ray(i, j, sample_square()), color(1.0f, 1.0f, 1.0f), p});
+                }
+            }
+        }
+    });
+    joinChunkRays(chunk_cnt);
+
+    // One bounce at a time: trace every ray, add the light it finds, and keep its scattered ray for the next bounce.
+    // Every pixel has at most one ray in a bounce, so only one thread writes its radiance
+    for (int32 bounce = 0; bounce <= settings_.max_bounces && !path_rays_.empty(); bounce++) {
+        bool last = bounce == settings_.max_bounces; // the last rays add their light but don't scatter any more
+        uint32 ray_cnt = static_cast<uint32>(path_rays_.size());
+        chunk_cnt = (ray_cnt + CHUNK_SIZE - 1) / CHUNK_SIZE;
+        if (chunk_rays_.size() < chunk_cnt) chunk_rays_.resize(chunk_cnt);
+        forEachChunk(ray_cnt, CHUNK_SIZE, mt, [&](uint32 c, uint32 begin, uint32 end) {
+            std::vector<PathRay>& out = chunk_rays_[c];
+            out.clear();
+            for (uint32 k = begin; k < end; k++) {
+                const PathRay& path = path_rays_[k];
+                std::srand(pathSeed(path.pixel, frame_index_, bounce + 1));
+                HitRecord rec;
+                if (!world.hit(path.r, interval(0.001f, float_max), rec)) {
+                    path_radiance_[path.pixel] += path.throughput * backgroundColor(path.r);
+                    continue;
+                }
+                path_radiance_[path.pixel] += path.throughput * rec.mat->emitted(rec);
+                ray scattered;
+                color attenuation;
+                if (!last && rec.mat->scatter(path.r, rec, attenuation, scattered, settings_)) {
+                    out.push_back({scattered, path.throughput * attenuation, path.pixel});
+                }
+            }
+        });
+        joinChunkRays(chunk_cnt);
+    }
+
+    // Every traced pixel gets one sample
+    forEachChunk(pixel_cnt, CHUNK_SIZE, mt, [&](uint32, uint32 begin, uint32 end) {
+        for (uint32 p = begin; p < end; p++) {
+            if (!pixel_traced_[p]) continue;
+            const color& light = path_radiance_[p];
+            image_data_acc[p] += vec4(light.x(), light.y(), light.z(), 1.0f);
+        }
+    });
 }
 
 void Camera::initialize() {

@@ -204,6 +204,7 @@ int main(int argc, char** argv) {
         gui_settings->align_nodes = benchmark_config.align_nodes;
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
         gui_settings->simd_box_tests = benchmark_config.simd_box_tests;
+        gui_settings->wavefront = benchmark_config.wavefront;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -562,8 +563,17 @@ int main(int argc, char** argv) {
             ImGui::Combo("Mesh color", &mesh_color_index, mesh_colors, IM_ARRAYSIZE(mesh_colors));
             chosen_mesh_color = static_cast<MeshColor>(mesh_color_index); // Convert int back to enum class
 
+            ImGui::SetNextItemWidth(80);
             if (ImGui::Combo("Block Size", &block_size_index, block_sizes, IM_ARRAYSIZE(block_sizes))) { // Checks if combo has changed
                 block_size = block_size_values[block_size_index];
+            }
+            ImGui::SameLine();
+            // CPU: every thread follows whole pixel paths (in blocks), or all paths go one bounce at a time (wavefront, material colors only)
+            const char* render_modes[] = {"per pixel", "wavefront"};
+            int32 render_mode_index = gui_settings->wavefront ? 1 : 0;
+            ImGui::SetNextItemWidth(100);
+            if (ImGui::Combo("render (CPU)", &render_mode_index, render_modes, IM_ARRAYSIZE(render_modes))) {
+                gui_settings->wavefront = render_mode_index == 1;
             }
 
             if (ImGui::RadioButton("Draw tree", selected_option == 0)) {

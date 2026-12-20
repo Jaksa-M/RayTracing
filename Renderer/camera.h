@@ -89,6 +89,23 @@ private:
     vec3 sample_square() const;
 
     color ray_color(const ray& r, int32 depth, const HittableList& world);
+
+    // Wavefront rendering (CPU): all paths go one bounce at a time, so every bounce has one list of rays
+    struct PathRay {
+        ray r;
+        color throughput; // how much of the light found later on this path reaches the pixel
+        uint32 pixel;
+    };
+    std::vector<PathRay> path_rays_;               // rays of the current bounce
+    std::vector<std::vector<PathRay>> chunk_rays_; // rays made by each chunk, joined into path_rays_ in chunk order
+    std::vector<uint32> chunk_offsets_;
+    std::vector<color> path_radiance_;             // light found by the path of each pixel in this frame
+    std::vector<uint8> pixel_traced_;
+    uint32 frame_index_ = 0; // part of the random seed of every path
+
+    void renderWavefront(const HittableList& world, std::vector<vec4>& image_data_acc);
+    void joinChunkRays(uint32 chunk_cnt);
+    color backgroundColor(const ray& r) const;
 };
 
 #endif

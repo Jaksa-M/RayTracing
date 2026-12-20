@@ -14,6 +14,7 @@
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -Widths 4,8 -NodeAlign default,64
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -NodeOrders dfs,bfs,random
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -Widths 4,8 -NodeLayouts aos,soa -BoxTests scalar,simd
+#   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -RenderModes pixel,wavefront
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -DryRun
 param(
     [int]$Repeats = 5,
@@ -35,6 +36,7 @@ param(
     [string[]]$NodeOrders = @("dfs"),     # order of BLAS nodes in memory: dfs (build order), bfs (level by level), random (CPU and GPU)
     [string[]]$LeafTriangles = @("indexed"), # "packed" stores the triangle vertices of every leaf next to each other (CPU only)
     [string[]]$BoxTests = @("scalar"),   # "simd" tests all child boxes of a node at once with SSE/AVX (CPU BVH4/BVH8 only)
+    [string[]]$RenderModes = @("pixel"), # "wavefront" traces one bounce of all pixels at a time instead of whole pixel paths (CPU only)
     [string[]]$Scenes = @(),   # names from the $scene_list below, empty means all
     [int]$MaxAttempts = 3,     # a failed run (crash, error) is started again, at most this many times in total
     [int]$TimeoutMinutes = 30, # a run that takes longer is stopped and counts as failed
@@ -66,6 +68,7 @@ $NodeAlign = @($NodeAlign -split ",")
 $NodeOrders = @($NodeOrders -split ",")
 $LeafTriangles = @($LeafTriangles -split ",")
 $BoxTests = @($BoxTests -split ",")
+$RenderModes = @($RenderModes -split ",")
 $Scenes = @($Scenes -split "," | Where-Object { $_ -ne "" })
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -92,6 +95,7 @@ foreach ($a in $NodeAlign) { if ($a -notin @("default", "64")) { $problems += "U
 foreach ($o in $NodeOrders) { if ($o -notin @("dfs", "bfs", "random")) { $problems += "Unknown node order '$o' (dfs, bfs, random)" } }
 foreach ($l in $LeafTriangles) { if ($l -notin @("indexed", "packed")) { $problems += "Unknown leaf triangles value '$l' (indexed, packed)" } }
 foreach ($b in $BoxTests) { if ($b -notin @("scalar", "simd")) { $problems += "Unknown box test '$b' (scalar, simd)" } }
+foreach ($m in $RenderModes) { if ($m -notin @("pixel", "wavefront")) { $problems += "Unknown render mode '$m' (pixel, wavefront)" } }
 
 # Leaf rules: "off" once with node cost 1, "on" once for every node cost
 $leaf_rules = @()
@@ -142,6 +146,7 @@ for ($r = 1; $r -le $Repeats; $r++) {
                     $aligns = if ($device -eq "gpu" -or $bvh_width -eq "2") { @("default") } else { $NodeAlign }
                     $leaf_modes = if ($device -eq "gpu") { @("indexed") } else { $LeafTriangles } # GPU has its own format
                     $box_tests = if ($device -eq "gpu" -or $bvh_width -eq "2") { @("scalar") } else { $BoxTests } # SIMD only for CPU BVH4/BVH8
+                    $render_modes = if ($device -eq "gpu") { @("pixel") } else { $RenderModes }
                     foreach ($leaf_size in $LeafSizes) {
                         foreach ($rule in $leaf_rules) {
                             if ($method -eq "midpoint" -and $rule.Adaptive -eq "on") { continue } # midpoint has no adaptive leaves
@@ -154,11 +159,13 @@ for ($r = 1; $r -le $Repeats; $r++) {
                                             foreach ($leaf_mode in $leaf_modes) {
                                                 foreach ($order in $NodeOrders) {
                                                     foreach ($box_test in $box_tests) {
-                                                        foreach ($view in $views) {
-                                                            $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width;
-                                                                                        Leaf = $leaf_size; Adaptive = $rule.Adaptive; Cost = $rule.Cost; Nearest = $nearest;
-                                                                                        Skip = $skip; Layout = $layout; Align = $align; LeafTriangles = $leaf_mode;
-                                                                                        Order = $order; BoxTest = $box_test; View = $view }
+                                                        foreach ($render_mode in $render_modes) {
+                                                            foreach ($view in $views) {
+                                                                $runs += [pscustomobject]@{ Repeat = $r; Scene = $scene; Method = $method; Device = $device; Width = $bvh_width;
+                                                                                            Leaf = $leaf_size; Adaptive = $rule.Adaptive; Cost = $rule.Cost; Nearest = $nearest;
+                                                                                            Skip = $skip; Layout = $layout; Align = $align; LeafTriangles = $leaf_mode;
+                                                                                            Order = $order; BoxTest = $box_test; RenderMode = $render_mode; View = $view }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -185,8 +192,9 @@ function Get-RunLabel($run) {
     $packed = if ($run.LeafTriangles -eq "packed") { " packed" } else { "" }
     $order = if ($run.Order -ne "dfs") { " $($run.Order)" } else { "" }
     $simd = if ($run.BoxTest -eq "simd") { " simd" } else { "" }
-    return "{0} {1} {2} bvh{3} leaf{4}{5}{6}{7}{8}{9}{10}{11}{12} {13} repeat {14}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive,
-                                                                                         $nearest, $skip, $layout, $align, $packed, $order, $simd, $view_name, $run.Repeat
+    $wave = if ($run.RenderMode -eq "wavefront") { " wavefront" } else { "" }
+    return "{0} {1} {2} bvh{3} leaf{4}{5}{6}{7}{8}{9}{10}{11}{12}{13} {14} repeat {15}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive,
+                                                                                              $nearest, $skip, $layout, $align, $packed, $order, $simd, $wave, $view_name, $run.Repeat
 }
 
 Write-Host "Benchmark: $($runs.Count) runs, $Frames frames (+$Warmup warmup), ${Width}x${Height}, $Bounces bounces"
@@ -214,7 +222,7 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
                  " --method $($run.Method) --device $($run.Device) --bvh-width $($run.Width) --width $Width --height $Height --bounces $Bounces" +
                  " --max-leaf $($run.Leaf) --adaptive-leaves $($run.Adaptive) --traversal-cost $($run.Cost) --nearest-first $($run.Nearest)" +
                  " --skip-behind-hit $($run.Skip) --node-layout $($run.Layout) --node-align $($run.Align) --leaf-triangles $($run.LeafTriangles) --node-order $($run.Order)" +
-                 " --box-test $($run.BoxTest)" +
+                 " --box-test $($run.BoxTest) --render-mode $($run.RenderMode)" +
                  " --warmup $Warmup --frames $Frames --out `"$Out`""
     if ($run.View -ne "") { $arguments += " --view `"$($run.View)`"" }
 
