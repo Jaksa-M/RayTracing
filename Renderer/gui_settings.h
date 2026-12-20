@@ -16,6 +16,7 @@ struct GUISettings {
     NodeOrder node_order = NodeOrder::DEPTH_FIRST; // order of BLAS nodes in memory (CPU and GPU)
     bool align_nodes = false; // CPU BVH4/BVH8 nodes start at a 64-byte boundary (cache line)
     bool packed_leaf_triangles = false; // CPU leaves read a copy of their triangle vertices stored next to each other, no index lookup
+    bool simd_box_tests = false; // CPU BVH4/BVH8 test all child boxes at once (SSE/AVX) instead of one by one
     MeshColor mesh_color = MeshColor::MATERIAL;
     int32 selected_option = -1;
     float trace_percentage = 0.1f;

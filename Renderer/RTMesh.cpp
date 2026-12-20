@@ -1,6 +1,7 @@
 #include "RTMesh.h"
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <immintrin.h>
 #include <queue>
 #include <type_traits>
 #include "bvh_manager.h"
@@ -168,6 +169,140 @@ static float slabTestChild(const WideBLASNodeSoA<N>& node, uint32 i, const vec3&
     return (tmax >= tmin) ? tmin : infinity;
 }
 
+// SIMD box tests: all children of a wide node are tested at once, BVH4 with SSE (4 floats) and BVH8 with AVX (8 floats).
+// Simd<N> holds the few operations the test needs for each register size
+template <uint32 N>
+struct Simd;
+
+template <>
+struct Simd<4> {
+    using F = __m128;
+    static __forceinline F load(const float* p) { return _mm_loadu_ps(p); }
+    static __forceinline F set(float v) { return _mm_set1_ps(v); }
+    static __forceinline F mul(F a, F b) { return _mm_mul_ps(a, b); }
+    static __forceinline F sub(F a, F b) { return _mm_sub_ps(a, b); }
+    static __forceinline F min(F a, F b) { return _mm_min_ps(a, b); }
+    static __forceinline F max(F a, F b) { return _mm_max_ps(a, b); }
+    static __forceinline F greaterEqual(F a, F b) { return _mm_cmp_ps(a, b, _CMP_GE_OQ); }
+    static __forceinline F less(F a, F b) { return _mm_cmp_ps(a, b, _CMP_LT_OQ); }
+    static __forceinline F select(F mask, F a, F b) { return _mm_blendv_ps(b, a, mask); } // a where mask is set, else b
+    static __forceinline uint32 bits(F mask) { return static_cast<uint32>(_mm_movemask_ps(mask)); }
+    static __forceinline void store(float* p, F v) { _mm_storeu_ps(p, v); }
+};
+
+template <>
+struct Simd<8> {
+    using F = __m256;
+    static __forceinline F load(const float* p) { return _mm256_loadu_ps(p); }
+    static __forceinline F set(float v) { return _mm256_set1_ps(v); }
+    static __forceinline F mul(F a, F b) { return _mm256_mul_ps(a, b); }
+    static __forceinline F sub(F a, F b) { return _mm256_sub_ps(a, b); }
+    static __forceinline F min(F a, F b) { return _mm256_min_ps(a, b); }
+    static __forceinline F max(F a, F b) { return _mm256_max_ps(a, b); }
+    static __forceinline F greaterEqual(F a, F b) { return _mm256_cmp_ps(a, b, _CMP_GE_OQ); }
+    static __forceinline F less(F a, F b) { return _mm256_cmp_ps(a, b, _CMP_LT_OQ); }
+    static __forceinline F select(F mask, F a, F b) { return _mm256_blendv_ps(b, a, mask); }
+    static __forceinline uint32 bits(F mask) { return static_cast<uint32>(_mm256_movemask_ps(mask)); }
+    static __forceinline void store(float* p, F v) { _mm256_storeu_ps(p, v); }
+};
+
+// Child boxes of one wide node, one register per coordinate (lane i is child i)
+template <uint32 N>
+struct ChildBoxes {
+    typename Simd<N>::F min_x, min_y, min_z, max_x, max_y, max_z;
+};
+
+// 4 points stored as x, y, z one after another (12 floats) are split into one register per coordinate
+__forceinline void splitXYZ(const float* p, __m128& x, __m128& y, __m128& z) {
+    __m128 a = _mm_loadu_ps(p);     // x0 y0 z0 x1
+    __m128 b = _mm_loadu_ps(p + 4); // y1 z1 x2 y2
+    __m128 c = _mm_loadu_ps(p + 8); // z2 x3 y3 z3
+    x = _mm_shuffle_ps(a, _mm_shuffle_ps(b, c, _MM_SHUFFLE(1, 1, 2, 2)), _MM_SHUFFLE(2, 0, 3, 0));
+    y = _mm_shuffle_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(0, 0, 1, 1)), _mm_shuffle_ps(b, c, _MM_SHUFFLE(2, 2, 3, 3)), _MM_SHUFFLE(2, 0, 2, 0));
+    z = _mm_shuffle_ps(_mm_shuffle_ps(a, b, _MM_SHUFFLE(1, 1, 2, 2)), c, _MM_SHUFFLE(3, 0, 2, 0));
+}
+
+// AoS boxes (vec3 min/max per child) have to be split into coordinates first, that is the extra cost of AoS with SIMD
+template <uint32 N>
+__forceinline void loadAoSBoxes(const vec3* box_min, const vec3* box_max, ChildBoxes<N>& b) {
+    static_assert(sizeof(vec3) == 3 * sizeof(float), "vec3 must be 3 floats without padding");
+    const float* mins = reinterpret_cast<const float*>(box_min);
+    const float* maxs = reinterpret_cast<const float*>(box_max);
+    if constexpr (N == 4) {
+        splitXYZ(mins, b.min_x, b.min_y, b.min_z);
+        splitXYZ(maxs, b.max_x, b.max_y, b.max_z);
+    } else { // BVH8: children 0-3 and 4-7 are split separately and joined into 8-wide registers
+        __m128 lx, ly, lz, hx, hy, hz;
+        splitXYZ(mins, lx, ly, lz);
+        splitXYZ(mins + 12, hx, hy, hz);
+        b.min_x = _mm256_set_m128(hx, lx); b.min_y = _mm256_set_m128(hy, ly); b.min_z = _mm256_set_m128(hz, lz);
+        splitXYZ(maxs, lx, ly, lz);
+        splitXYZ(maxs + 12, hx, hy, hz);
+        b.max_x = _mm256_set_m128(hx, lx); b.max_y = _mm256_set_m128(hy, ly); b.max_z = _mm256_set_m128(hz, lz);
+    }
+}
+
+template <uint32 N>
+__forceinline void loadChildBoxes(const WideBLASNode<N>& node, ChildBoxes<N>& b) { loadAoSBoxes<N>(node.child_aabb_min, node.child_aabb_max, b); }
+template <uint32 N>
+__forceinline void loadChildBoxes(const WideBLASNodePtr<N>& node, ChildBoxes<N>& b) { loadAoSBoxes<N>(node.child_aabb_min, node.child_aabb_max, b); }
+
+// SoA boxes are already one array per coordinate, so they are loaded directly
+template <uint32 N>
+__forceinline void loadChildBoxes(const WideBLASNodeSoA<N>& node, ChildBoxes<N>& b) {
+    using S = Simd<N>;
+    b.min_x = S::load(node.min_x); b.min_y = S::load(node.min_y); b.min_z = S::load(node.min_z);
+    b.max_x = S::load(node.max_x); b.max_y = S::load(node.max_y); b.max_z = S::load(node.max_z);
+}
+
+// Bit i is set when child slot i is used
+template <uint32 N>
+__forceinline uint32 usedSlots(const uint32* child) { // AoS and SoA: 4-byte child slots
+    if constexpr (N == 4) {
+        __m128i empty = _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(child)), _mm_set1_epi32(-1));
+        return static_cast<uint32>(_mm_movemask_ps(_mm_castsi128_ps(empty))) ^ 0xFu;
+    } else {
+        __m256i empty = _mm256_cmpeq_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(child)), _mm256_set1_epi32(-1));
+        return static_cast<uint32>(_mm256_movemask_ps(_mm256_castsi256_ps(empty))) ^ 0xFFu;
+    }
+}
+template <uint32 N>
+__forceinline uint32 usedSlots(const uintptr_t* child) { // AoS with pointers: 8-byte child slots, 4 per register
+    uint32 empty = 0;
+    for (uint32 k = 0; k < N; k += 4) {
+        __m256i e = _mm256_cmpeq_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(child + k)), _mm256_set1_epi64x(-1));
+        empty |= static_cast<uint32>(_mm256_movemask_pd(_mm256_castsi256_pd(e))) << k;
+    }
+    return empty ^ ((1u << N) - 1);
+}
+
+// Tests all children of a node at once and writes where the ray enters each box (infinity on a miss).
+// Returns a bit for every used child that is hit closer than limit, the same children the scalar loop keeps.
+// The math is the same as in slabTestOneNode, in the same order, so the distances are exactly the same
+template <bool posX, bool posY, bool posZ, typename Node>
+__forceinline uint32 slabTestChildrenSIMD(const Node& node, const vec3& dir_inv, float t, float limit, float rox, float roy, float roz, float* dist) {
+    constexpr uint32 N = Node::WIDTH;
+    using S = Simd<N>;
+    using F = typename S::F;
+    ChildBoxes<N> b;
+    loadChildBoxes(node, b);
+
+    F tx_min = S::sub(S::mul(posX ? b.min_x : b.max_x, S::set(dir_inv.x())), S::set(rox));
+    F tx_max = S::sub(S::mul(posX ? b.max_x : b.min_x, S::set(dir_inv.x())), S::set(rox));
+    F ty_min = S::sub(S::mul(posY ? b.min_y : b.max_y, S::set(dir_inv.y())), S::set(roy));
+    F ty_max = S::sub(S::mul(posY ? b.max_y : b.min_y, S::set(dir_inv.y())), S::set(roy));
+    F tz_min = S::sub(S::mul(posZ ? b.min_z : b.max_z, S::set(dir_inv.z())), S::set(roz));
+    F tz_max = S::sub(S::mul(posZ ? b.max_z : b.min_z, S::set(dir_inv.z())), S::set(roz));
+
+    // std::max(a, b) gives the same result as SIMD max(b, a), also for NaN, so the arguments are swapped on purpose
+    F tmin = S::max(S::max(S::set(0.0f), tz_min), S::max(ty_min, tx_min));
+    F tmax = S::min(S::min(S::set(t), tz_max), S::min(ty_max, tx_max));
+
+    F entry = S::select(S::greaterEqual(tmax, tmin), tmin, S::set(infinity));
+    S::store(dist, entry);
+    return S::bits(S::less(entry, S::set(limit))) & usedSlots<N>(node.child);
+}
+
 // Intersects the triangles of one leaf and keeps the closest hit
 template <bool packed_leaves>
 static void intersectLeafTriangles(const ray& r, interval ray_t, uint32 first_triangle_index, uint32 triangle_cnt,
@@ -189,8 +324,9 @@ static void intersectLeafTriangles(const ray& r, interval ray_t, uint32 first_tr
 }
 
 // Wide BLAS (BVH4/BVH8) traversal: hit children are visited nearest first (or in slot order without nearest_first).
-// Node is WideBLASNode (AoS), WideBLASNodeSoA or WideBLASNodePtr (AoS with child addresses), the traversal is the same
-template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves, bool posX, bool posY, bool posZ>
+// Node is WideBLASNode (AoS), WideBLASNodeSoA or WideBLASNodePtr (AoS with child addresses), the traversal is the same.
+// simd tests all child boxes of a node at once instead of one by one, the hit children and their order stay the same
+template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves, bool simd, bool posX, bool posY, bool posZ>
 static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
                                        std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
     constexpr uint32 N = Node::WIDTH;
@@ -217,20 +353,41 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
         float hit_dist[N];
         uint32 hit_slot[N];
         uint32 hit_cnt = 0;
-        for (uint32 i = 0; i < N && !node.isEmpty(i); i++) { // used slots are always first
-            float dist = slabTestChild<posX, posY, posZ>(node, i, inv_dir, boxLimit<skip_behind_hit>(intersect_result.t), rox, roy, roz);
-            if (dist >= boxLimit<skip_behind_hit>(closest_hit_t)) continue; // missed, or farther than the closest hit so far
+        if constexpr (simd) {
+            float child_dist[N];
+            uint32 hit_mask = slabTestChildrenSIMD<posX, posY, posZ>(node, inv_dir, boxLimit<skip_behind_hit>(intersect_result.t),
+                                                                     boxLimit<skip_behind_hit>(closest_hit_t), rox, roy, roz, child_dist);
+            for (; hit_mask != 0; hit_mask &= hit_mask - 1) { // hit children in slot order, like the scalar loop
+                uint32 i = _tzcnt_u32(hit_mask);
+                float dist = child_dist[i];
 
-            uint32 j = hit_cnt++;
-            if constexpr (nearest_first) {
-                while (j > 0 && hit_dist[j - 1] > dist) {
-                    hit_dist[j] = hit_dist[j - 1];
-                    hit_slot[j] = hit_slot[j - 1];
-                    j--;
+                uint32 j = hit_cnt++;
+                if constexpr (nearest_first) {
+                    while (j > 0 && hit_dist[j - 1] > dist) {
+                        hit_dist[j] = hit_dist[j - 1];
+                        hit_slot[j] = hit_slot[j - 1];
+                        j--;
+                    }
                 }
+                hit_dist[j] = dist;
+                hit_slot[j] = i;
             }
-            hit_dist[j] = dist;
-            hit_slot[j] = i;
+        } else {
+            for (uint32 i = 0; i < N && !node.isEmpty(i); i++) { // used slots are always first
+                float dist = slabTestChild<posX, posY, posZ>(node, i, inv_dir, boxLimit<skip_behind_hit>(intersect_result.t), rox, roy, roz);
+                if (dist >= boxLimit<skip_behind_hit>(closest_hit_t)) continue; // missed, or farther than the closest hit so far
+
+                uint32 j = hit_cnt++;
+                if constexpr (nearest_first) {
+                    while (j > 0 && hit_dist[j - 1] > dist) {
+                        hit_dist[j] = hit_dist[j - 1];
+                        hit_slot[j] = hit_slot[j - 1];
+                        j--;
+                    }
+                }
+                hit_dist[j] = dist;
+                hit_slot[j] = i;
+            }
         }
 
         // Leaf children, nearest first
@@ -253,22 +410,31 @@ static void templatedIntersectWideBLAS(const ray& r, interval ray_t, IntersectRe
 }
 
 // Picks the traversal for the ray direction signs
-template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves>
-static void intersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
+template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves, bool simd>
+__forceinline void intersectWideBLAS(const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
                               std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
     constexpr bool nf = nearest_first, sk = skip_behind_hit, pk = packed_leaves;
     const float* pv = packed_vertices;
     uint32 octant = (r.direction().x() >= 0 ? 4 : 0) | (r.direction().y() >= 0 ? 2 : 0) | (r.direction().z() >= 0 ? 1 : 0);
     switch (octant) {
-    case 0: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 1: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 2: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 3: return templatedIntersectWideBLAS<Node, nf, sk, pk, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 4: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 5: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    case 6: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
-    default: return templatedIntersectWideBLAS<Node, nf, sk, pk, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 0: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, false, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 1: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, false, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 2: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, false, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 3: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, false, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 4: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, true, false, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 5: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, true, false, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    case 6: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, true, true, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
+    default: return templatedIntersectWideBLAS<Node, nf, sk, pk, simd, true, true, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, pv);
     }
+}
+
+// Picks scalar or SIMD box tests. This and the octant switch are forced inline, an extra call for every BLAS made scalar runs ~1.5% slower
+template <typename Node, bool nearest_first, bool skip_behind_hit, bool packed_leaves>
+__forceinline void intersectWideBLASAnyTest(bool simd, const ray& r, interval ray_t, IntersectResult& intersect_result, float& closest_hit_t,
+                                            std::span<const Node> nodes, const ResolvedMeshInfo& res_mesh_info, const float* packed_vertices) {
+    constexpr bool nf = nearest_first, sk = skip_behind_hit, pk = packed_leaves;
+    if (simd) return intersectWideBLAS<Node, nf, sk, pk, true>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, packed_vertices);
+    return intersectWideBLAS<Node, nf, sk, pk, false>(r, ray_t, intersect_result, closest_hit_t, nodes, res_mesh_info, packed_vertices);
 }
 
 // Same for the binary BLAS
@@ -299,15 +465,18 @@ void RTMesh::intersectAnyBLAS(const ray& r, interval ray_t, IntersectResult& int
     // Pointer nodes exist only after a build with the pointer layout, until then the index nodes are used
     bool soa = layout == NodeLayout::SOA;
     bool ptr = layout == NodeLayout::AOS_POINTERS && !bvh_ptr_nodes_.empty();
+    // Wide nodes test their child boxes one by one, or all at once with SIMD (BVH2 always tests its two boxes the scalar way)
+    bool simd = context_.settings->simd_box_tests;
+    const ResolvedMeshInfo& mi = res_mesh_info_;
     switch (context_.settings->bvh_width) {
     case 4:
-        if (soa) return intersectWideBLAS<WideBLASNodeSoA<4>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh4_soa_nodes_, res_mesh_info_, pv);
-        if (ptr) return intersectWideBLAS<WideBLASNodePtr<4>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh4_ptr_nodes_, res_mesh_info_, pv);
-        return intersectWideBLAS<WideBLASNode<4>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, res_mesh_info_, pv);
+        if (soa) return intersectWideBLASAnyTest<WideBLASNodeSoA<4>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh4_soa_nodes_, mi, pv);
+        if (ptr) return intersectWideBLASAnyTest<WideBLASNodePtr<4>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh4_ptr_nodes_, mi, pv);
+        return intersectWideBLASAnyTest<WideBLASNode<4>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh4_nodes_, mi, pv);
     case 8:
-        if (soa) return intersectWideBLAS<WideBLASNodeSoA<8>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh8_soa_nodes_, res_mesh_info_, pv);
-        if (ptr) return intersectWideBLAS<WideBLASNodePtr<8>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh8_ptr_nodes_, res_mesh_info_, pv);
-        return intersectWideBLAS<WideBLASNode<8>, nf, sk, pk>(r, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, res_mesh_info_, pv);
+        if (soa) return intersectWideBLASAnyTest<WideBLASNodeSoA<8>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh8_soa_nodes_, mi, pv);
+        if (ptr) return intersectWideBLASAnyTest<WideBLASNodePtr<8>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh8_ptr_nodes_, mi, pv);
+        return intersectWideBLASAnyTest<WideBLASNode<8>, nf, sk, pk>(simd, r, ray_t, intersect_result, closest_hit_t, bvh8_nodes_, mi, pv);
     default:
         if (ptr) return intersectBinaryBLAS<BLASNodePtr, nf, sk, pk>(r, ray_t, intersect_result, rootRef(bvh_ptr_nodes_), closest_hit_t, bvh_ptr_nodes_, res_mesh_info_, pv);
         return intersectBinaryBLAS<BLASNode, nf, sk, pk>(r, ray_t, intersect_result, 0, closest_hit_t, bvh_nodes_, res_mesh_info_, pv);
