@@ -25,6 +25,7 @@ struct BenchmarkConfig {
     bool align_nodes = false; // CPU BVH4/BVH8 nodes start at a 64-byte boundary
     bool packed_leaf_triangles = false; // CPU leaf triangles through the index buffer, or packed in leaf order
     bool simd_box_tests = false; // CPU BVH4/BVH8 child boxes tested one by one, or all at once with SSE/AVX
+    bool wavefront = false; // CPU traces whole pixel paths, or one bounce of all pixels at a time
     bool use_gpu = false;
     std::string view; // name of a camera preset, empty means the initial camera of the scene
     uint32 width = 1024;
