@@ -63,6 +63,8 @@ public:
 
     void initialize();
 
+    double getSortTime() const; // ms spent sorting rays in the last frame (wavefront with ray sorting only)
+
 private:
     std::string name_;
     GUISettings settings_;
@@ -103,8 +105,19 @@ private:
     std::vector<uint8> pixel_traced_;
     uint32 frame_index_ = 0; // part of the random seed of every path
 
+    // Ray sorting (wavefront only)
+    std::vector<uint64> sort_keys_;   // sort key in the high 32 bits, ray index in the low 32 bits
+    std::vector<uint64> sort_temp_;
+    std::vector<uint32> sort_counts_; // radix sort bucket counts of every chunk
+    std::vector<uint32> sort_digit_starts_;
+    struct Bounds { vec3 lo, hi; };
+    std::vector<Bounds> chunk_bounds_; // box around the origins of the rays made by every chunk
+    double sort_ms_ = 0.0;
+
     void renderWavefront(const HittableList& world, std::vector<vec4>& image_data_acc);
     void joinChunkRays(uint32 chunk_cnt);
+    void sortRays(uint32 bounds_cnt);
+    void radixSortKeys(uint32 key_bits);
     color backgroundColor(const ray& r) const;
 };
 

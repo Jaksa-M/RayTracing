@@ -18,6 +18,8 @@ struct GUISettings {
     bool packed_leaf_triangles = false; // CPU leaves read a copy of their triangle vertices stored next to each other, no index lookup
     bool simd_box_tests = false; // CPU BVH4/BVH8 test all child boxes at once (SSE/AVX) instead of one by one
     bool wavefront = false; // CPU traces one bounce of all pixels at a time instead of whole pixel paths (needed for ray sorting)
+    RaySort ray_sort = RaySort::NONE; // wavefront only: sorts the rays of every bounce before tracing them
+    bool sort_camera_rays = false; // wavefront only: camera rays are sorted too, not only the bounce rays
     MeshColor mesh_color = MeshColor::MATERIAL;
     int32 selected_option = -1;
     float trace_percentage = 0.1f;

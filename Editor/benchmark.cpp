@@ -14,7 +14,7 @@ static void printBenchmarkUsage() {
                  "                  [--bvh-width 2|4|8] [--max-leaf 2] [--adaptive-leaves off|on] [--traversal-cost 1] [--nearest-first on|off]\n"
                  "                  [--skip-behind-hit on|off] [--node-layout aos|soa|aos_ptr] [--node-align default|64]\n"
                  "                  [--leaf-triangles indexed|packed] [--node-order dfs|bfs|random] [--box-test scalar|simd]\n"
-                 "                  [--render-mode pixel|wavefront]\n"
+                 "                  [--render-mode pixel|wavefront] [--ray-sort none|octant|morton|both] [--sort-camera-rays off|on]\n"
                  "                  [--view <camera preset>] [--width 1024] [--height 768] [--bounces 3] [--spp 1]\n"
                  "                  [--warmup 10] [--frames 100] [--out ../Benchmarks/results.csv]\n";
 }
@@ -35,6 +35,17 @@ static const char* nodeLayoutName(NodeLayout layout) {
     case NodeLayout::AOS: return "aos";
     case NodeLayout::SOA: return "soa";
     case NodeLayout::AOS_POINTERS: return "aos_ptr";
+    }
+    return "unknown";
+}
+
+// Same names as the --ray-sort values
+static const char* raySortName(RaySort sort) {
+    switch (sort) {
+    case RaySort::NONE: return "none";
+    case RaySort::OCTANT: return "octant";
+    case RaySort::MORTON: return "morton";
+    case RaySort::OCTANT_MORTON: return "both";
     }
     return "unknown";
 }
@@ -133,6 +144,18 @@ bool parseBenchmarkArgs(int argc, char** argv, BenchmarkConfig& config) {
                 else if (value == "wavefront") config.wavefront = true;
                 else throw std::invalid_argument("render mode must be pixel or wavefront");
             }
+            else if (arg == "--ray-sort") {
+                if (value == "none") config.ray_sort = RaySort::NONE;
+                else if (value == "octant") config.ray_sort = RaySort::OCTANT;
+                else if (value == "morton") config.ray_sort = RaySort::MORTON;
+                else if (value == "both") config.ray_sort = RaySort::OCTANT_MORTON;
+                else throw std::invalid_argument("ray sort must be none, octant, morton or both");
+            }
+            else if (arg == "--sort-camera-rays") {
+                if (value == "off") config.sort_camera_rays = false;
+                else if (value == "on") config.sort_camera_rays = true;
+                else throw std::invalid_argument("sort camera rays must be off or on");
+            }
             else if (arg == "--device") {
                 if (value == "cpu") config.use_gpu = false;
                 else if (value == "gpu") config.use_gpu = true;
@@ -175,6 +198,7 @@ bool parseBenchmarkArgs(int argc, char** argv, BenchmarkConfig& config) {
 Benchmark::Benchmark(const BenchmarkConfig& config) : config_(config) {
     frame_times_.reserve(config.frames);
     render_times_.reserve(config.frames);
+    sort_times_.reserve(config.frames);
 }
 
 void Benchmark::addFrameTime(double ms) {
@@ -182,9 +206,12 @@ void Benchmark::addFrameTime(double ms) {
     else if (frame_times_.size() < config_.frames) frame_times_.push_back(ms);
 }
 
-void Benchmark::addRenderTime(double ms) {
+void Benchmark::addRenderTime(double ms, double sort_ms) {
     if (render_times_skipped_ < config_.warmup_frames) render_times_skipped_++;
-    else if (render_times_.size() < config_.frames) render_times_.push_back(ms);
+    else if (render_times_.size() < config_.frames) {
+        render_times_.push_back(ms);
+        sort_times_.push_back(sort_ms);
+    }
 }
 
 bool Benchmark::isDone() const {
@@ -214,10 +241,10 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path());
     bool write_header = !std::filesystem::exists(path) || std::filesystem::file_size(path) == 0;
 
-    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,nearest_first,skip_behind_hit,node_layout,node_align,leaf_triangles,node_order,box_test,render_mode,device,view,width,height,bounces,spp,warmup_frames,frames,"
+    const std::string header = "date,obj,triangles,method,bvh_width,max_leaf_triangles,adaptive_leaves,traversal_cost,nearest_first,skip_behind_hit,node_layout,node_align,leaf_triangles,node_order,box_test,render_mode,ray_sort,sort_camera_rays,device,view,width,height,bounces,spp,warmup_frames,frames,"
                                "build_time_ms,blas_count,nodes,leaves,size_mb_cpu,size_mb_gpu,max_depth,avg_leaf_triangles,sah_cost,"
                                "wide_nodes,wide_avg_children,wide_max_depth,wide_size_mb_cpu,wide_size_mb_gpu,collapse_ms,"
-                               "render_ms_avg,render_ms_median,render_ms_min,render_ms_max,render_ms_stddev,frame_ms_avg,"
+                               "render_ms_avg,render_ms_median,render_ms_min,render_ms_max,render_ms_stddev,frame_ms_avg,sort_ms_avg,sort_ms_median,"
                                "rays_per_frame,nodes_per_ray,box_tests_per_ray,triangle_tests_per_ray,mrays_per_s";
 
     // A file with other columns (made by an older Editor) would get mixed rows
@@ -249,6 +276,8 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
     double mb = 1024.0 * 1024.0;
     bool pointers = config_.node_layout == NodeLayout::AOS_POINTERS; // pointer nodes are bigger and are never aligned
     bool simd = config_.simd_box_tests && !config_.use_gpu && config_.bvh_width != 2; // only CPU BVH4/BVH8 have SIMD box tests
+    bool wavefront = config_.wavefront && !config_.use_gpu; // GPU always traces per pixel
+    RaySort ray_sort = wavefront ? config_.ray_sort : RaySort::NONE; // only wavefront sorts rays
 
     // Wide BLAS columns are empty for the binary BLAS
     std::string wide_columns = ",,,,,";
@@ -280,7 +309,9 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << (config_.packed_leaf_triangles ? "packed" : "indexed") << ","
          << nodeOrderName(config_.node_order) << ","
          << (simd ? "simd" : "scalar") << ","
-         << (config_.wavefront && !config_.use_gpu ? "wavefront" : "pixel") << "," // GPU always traces per pixel
+         << (wavefront ? "wavefront" : "pixel") << ","
+         << raySortName(ray_sort) << ","
+         << (ray_sort != RaySort::NONE && config_.sort_camera_rays ? "on" : "off") << ","
          << (config_.use_gpu ? "gpu" : "cpu") << ","
          << (config_.view.empty() ? "initial" : config_.view) << ","
          << width << "," << height << ","
@@ -302,6 +333,8 @@ bool Benchmark::writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, ui
          << *render_max << ","
          << standardDeviation(render_times_) << ","
          << average(frame_times_) << ","
+         << average(sort_times_) << ","
+         << median(sort_times_) << ","
          << traversal.rays << ",";
     if (config_.use_gpu) { // nodes, boxes and triangles are counted only on GPU, CPU rows leave them empty
         file << traversal.perRay(traversal.nodes) << ","
