@@ -32,6 +32,14 @@ enum class NodeOrder {
     RANDOM         // shuffled with a fixed seed, the worst case for memory locality
 };
 
+// Order of the rays of one bounce before they are traced (CPU wavefront only), the rays themselves are the same
+enum class RaySort {
+    NONE,         // order in which the rays were made
+    OCTANT,       // by the octant of the direction (signs of x, y, z)
+    MORTON,       // by the Morton code of the origin, so rays starting close together are traced together
+    OCTANT_MORTON // by octant first, then by Morton code inside each octant
+};
+
 enum class MeshColor {
     MATERIAL,
     GEOMETRIC_NORMAL,

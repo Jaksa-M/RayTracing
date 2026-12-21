@@ -7,6 +7,8 @@
 #include <list>
 #include <atomic>
 #include <cstdlib>
+#include <chrono>
+#include <algorithm>
 
 Camera::Camera(std::string name) : name_(name) {}
 
@@ -36,6 +38,7 @@ void Camera::render(const HittableList& world, std::vector<vec4>& image_data_acc
         rays_to_trace_intersection_.clear();
     }
 
+    sort_ms_ = 0.0;
     // Wavefront only does material colors, the other color modes and debug rays use the per pixel render below
     if (settings.wavefront && settings.mesh_color == MeshColor::MATERIAL && !settings.debug_rays) {
         renderWavefront(world, image_data_acc);
@@ -140,6 +143,8 @@ static uint32 pathSeed(uint32 pixel, uint32 frame, uint32 bounce) {
     return h;
 }
 
+constexpr uint32 WAVEFRONT_CHUNK = 4096; // rays (or pixels) one thread takes at a time
+
 // Calls work(chunk, begin, end) for every chunk of [0, count), on all threads when multithreading is on
 template <typename Work>
 static void forEachChunk(uint32 count, uint32 chunk_size, bool multithreading, Work&& work) {
@@ -181,10 +186,125 @@ color Camera::backgroundColor(const ray& r) const {
     return background_texture_->value(u, v) * settings_.environment_light;
 }
 
+// Spreads the 9 bits of v so that bit i goes to bit 3i (Morton code part of one axis)
+static uint32 spreadBits9(uint32 v) {
+    v &= 0x1FF;
+    v = (v | (v << 16)) & 0x030000FF;
+    v = (v | (v << 8)) & 0x0300F00F;
+    v = (v | (v << 4)) & 0x030C30C3;
+    v = (v | (v << 2)) & 0x09249249;
+    return v;
+}
+
+// Sorts the rays of this bounce by octant of the direction and/or Morton code of the origin. Only the (key, index) pairs
+// are sorted, the rays stay where they are and are traced in the order of the indices. The sort is stable,
+// so rays with the same key keep the order they had. Everything here counts as sort time
+void Camera::sortRays(uint32 bounds_cnt) {
+    auto start = std::chrono::steady_clock::now();
+    const uint32 ray_cnt = static_cast<uint32>(path_rays_.size());
+    const bool mt = settings_.multithreading;
+    const bool octant = settings_.ray_sort == RaySort::OCTANT || settings_.ray_sort == RaySort::OCTANT_MORTON;
+    const bool morton = settings_.ray_sort == RaySort::MORTON || settings_.ray_sort == RaySort::OCTANT_MORTON;
+
+    // Morton codes use a 512 x 512 x 512 grid over the box around all origins of this bounce
+    // (the chunks that made the rays already found the box around their origins)
+    vec3 lo(0.0f), scale(0.0f);
+    if (morton) {
+        Bounds all = chunk_bounds_[0];
+        for (uint32 c = 1; c < bounds_cnt; c++) {
+            all.lo = vec3::minVec(all.lo, chunk_bounds_[c].lo);
+            all.hi = vec3::maxVec(all.hi, chunk_bounds_[c].hi);
+        }
+        lo = all.lo;
+        for (uint32 a = 0; a < 3; a++) {
+            float extent = all.hi[a] - all.lo[a];
+            scale[a] = extent > 0.0f ? 512.0f / extent : 0.0f; // all origins equal (camera rays): every code is 0
+        }
+    }
+
+    // Key: octant (3 bits) above the Morton code (27 bits), ray index in the low 32 bits
+    sort_keys_.resize(ray_cnt);
+    forEachChunk(ray_cnt, WAVEFRONT_CHUNK, mt, [&](uint32, uint32 begin, uint32 end) {
+        for (uint32 k = begin; k < end; k++) {
+            const ray& r = path_rays_[k].r;
+            uint32 key = 0;
+            if (morton) {
+                const point3& o = r.origin();
+                uint32 x = std::min(511u, static_cast<uint32>((o.x() - lo.x()) * scale.x()));
+                uint32 y = std::min(511u, static_cast<uint32>((o.y() - lo.y()) * scale.y()));
+                uint32 z = std::min(511u, static_cast<uint32>((o.z() - lo.z()) * scale.z()));
+                key = spreadBits9(x) | spreadBits9(y) << 1 | spreadBits9(z) << 2;
+            }
+            if (octant) {
+                const vec3& d = r.direction();
+                uint32 oct = uint32(d.x() < 0.0f) | uint32(d.y() < 0.0f) << 1 | uint32(d.z() < 0.0f) << 2;
+                key |= oct << (morton ? 27 : 0);
+            }
+            sort_keys_[k] = uint64(key) << 32 | k;
+        }
+    });
+    radixSortKeys(octant ? (morton ? 30 : 3) : 27);
+
+    sort_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+// Stable radix sort of sort_keys_ by the lowest key_bits of their high 32 bits, at most 11 bits per pass.
+// In every pass each chunk counts its digits, then writes its keys right after the same digits of the chunks before it
+void Camera::radixSortKeys(uint32 key_bits) {
+    const uint32 key_cnt = static_cast<uint32>(sort_keys_.size());
+    const uint32 chunk_cnt = (key_cnt + WAVEFRONT_CHUNK - 1) / WAVEFRONT_CHUNK;
+    const bool mt = settings_.multithreading;
+    const uint32 pass_cnt = (key_bits + 10) / 11;
+    const uint32 digit_bits = (key_bits + pass_cnt - 1) / pass_cnt;
+    const uint32 bucket_cnt = 1u << digit_bits;
+    sort_temp_.resize(key_cnt);
+    sort_counts_.resize(chunk_cnt * bucket_cnt);
+
+    for (uint32 pass = 0; pass < pass_cnt; pass++) {
+        const uint32 shift = 32 + pass * digit_bits;
+        forEachChunk(key_cnt, WAVEFRONT_CHUNK, mt, [&](uint32 c, uint32 begin, uint32 end) {
+            uint32* counts = &sort_counts_[c * bucket_cnt];
+            std::fill(counts, counts + bucket_cnt, 0u);
+            for (uint32 k = begin; k < end; k++) counts[(sort_keys_[k] >> shift) & (bucket_cnt - 1)]++;
+        });
+        // Counts become write positions: digit 0 of all chunks first, then digit 1 and so on.
+        // Goes through the counts row by row (chunk by chunk), jumping down the columns is slow for many buckets
+        sort_digit_starts_.assign(bucket_cnt, 0);
+        for (uint32 c = 0; c < chunk_cnt; c++) {
+            for (uint32 d = 0; d < bucket_cnt; d++) sort_digit_starts_[d] += sort_counts_[c * bucket_cnt + d];
+        }
+        // All keys have the same digit (e.g. Morton codes of camera rays, they all start at the camera): nothing to move
+        if (std::find(sort_digit_starts_.begin(), sort_digit_starts_.end(), key_cnt) != sort_digit_starts_.end()) continue;
+        uint32 offset = 0;
+        for (uint32 d = 0; d < bucket_cnt; d++) {
+            uint32 cnt = sort_digit_starts_[d];
+            sort_digit_starts_[d] = offset;
+            offset += cnt;
+        }
+        for (uint32 c = 0; c < chunk_cnt; c++) {
+            for (uint32 d = 0; d < bucket_cnt; d++) {
+                uint32 cnt = sort_counts_[c * bucket_cnt + d];
+                sort_counts_[c * bucket_cnt + d] = sort_digit_starts_[d];
+                sort_digit_starts_[d] += cnt;
+            }
+        }
+        forEachChunk(key_cnt, WAVEFRONT_CHUNK, mt, [&](uint32 c, uint32 begin, uint32 end) {
+            uint32* positions = &sort_counts_[c * bucket_cnt];
+            for (uint32 k = begin; k < end; k++) {
+                uint64 key = sort_keys_[k];
+                sort_temp_[positions[(key >> shift) & (bucket_cnt - 1)]++] = key;
+            }
+        });
+        sort_keys_.swap(sort_temp_);
+    }
+}
+
+double Camera::getSortTime() const { return sort_ms_; }
+
 // Wavefront render: first the camera rays of all pixels, then all rays of bounce 1, bounce 2 and so on.
 // Gives the same result as ray_color: light = emission + attenuation * (light of the next ray)
 void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image_data_acc) {
-    constexpr uint32 CHUNK_SIZE = 4096; // rays (or pixels) one thread takes at a time
+    constexpr uint32 CHUNK_SIZE = WAVEFRONT_CHUNK;
     const uint32 pixel_cnt = image_width * image_height;
     const bool mt = settings_.multithreading;
     frame_index_++;
@@ -199,9 +319,11 @@ void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image
     const uint32 blocks_per_chunk = std::max(1u, CHUNK_SIZE / (block_size * block_size));
     uint32 chunk_cnt = (block_cnt + blocks_per_chunk - 1) / blocks_per_chunk;
     if (chunk_rays_.size() < chunk_cnt) chunk_rays_.resize(chunk_cnt);
+    if (chunk_bounds_.size() < chunk_cnt) chunk_bounds_.resize(chunk_cnt);
     forEachChunk(block_cnt, blocks_per_chunk, mt, [&](uint32 c, uint32 first_block, uint32 end_block) {
         std::vector<PathRay>& out = chunk_rays_[c];
         out.clear();
+        chunk_bounds_[c] = {center_, center_}; // all camera rays start at the camera
         for (uint32 b = first_block; b < end_block; b++) {
             uint32 start_x = (b % blocks_x) * block_size;
             uint32 start_y = (b / blocks_x) * block_size;
@@ -222,14 +344,19 @@ void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image
     // Every pixel has at most one ray in a bounce, so only one thread writes its radiance
     for (int32 bounce = 0; bounce <= settings_.max_bounces && !path_rays_.empty(); bounce++) {
         bool last = bounce == settings_.max_bounces; // the last rays add their light but don't scatter any more
+        // Sorted: rays are traced in the order of the sorted indices
+        bool sorted = settings_.ray_sort != RaySort::NONE && (bounce > 0 || settings_.sort_camera_rays);
+        if (sorted) sortRays(chunk_cnt);
         uint32 ray_cnt = static_cast<uint32>(path_rays_.size());
         chunk_cnt = (ray_cnt + CHUNK_SIZE - 1) / CHUNK_SIZE;
         if (chunk_rays_.size() < chunk_cnt) chunk_rays_.resize(chunk_cnt);
+        if (chunk_bounds_.size() < chunk_cnt) chunk_bounds_.resize(chunk_cnt);
         forEachChunk(ray_cnt, CHUNK_SIZE, mt, [&](uint32 c, uint32 begin, uint32 end) {
             std::vector<PathRay>& out = chunk_rays_[c];
             out.clear();
+            Bounds origins{vec3(float_max), vec3(-float_max)}; // box around the origins of the new rays, for Morton codes
             for (uint32 k = begin; k < end; k++) {
-                const PathRay& path = path_rays_[k];
+                const PathRay& path = path_rays_[sorted ? static_cast<uint32>(sort_keys_[k]) : k];
                 std::srand(pathSeed(path.pixel, frame_index_, bounce + 1));
                 HitRecord rec;
                 if (!world.hit(path.r, interval(0.001f, float_max), rec)) {
@@ -241,8 +368,11 @@ void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image
                 color attenuation;
                 if (!last && rec.mat->scatter(path.r, rec, attenuation, scattered, settings_)) {
                     out.push_back({scattered, path.throughput * attenuation, path.pixel});
+                    origins.lo = vec3::minVec(origins.lo, scattered.origin());
+                    origins.hi = vec3::maxVec(origins.hi, scattered.origin());
                 }
             }
+            chunk_bounds_[c] = origins;
         });
         joinChunkRays(chunk_cnt);
     }

@@ -26,6 +26,8 @@ struct BenchmarkConfig {
     bool packed_leaf_triangles = false; // CPU leaf triangles through the index buffer, or packed in leaf order
     bool simd_box_tests = false; // CPU BVH4/BVH8 child boxes tested one by one, or all at once with SSE/AVX
     bool wavefront = false; // CPU traces whole pixel paths, or one bounce of all pixels at a time
+    RaySort ray_sort = RaySort::NONE; // wavefront only: how the rays of every bounce are sorted
+    bool sort_camera_rays = false; // wavefront only: camera rays are sorted too
     bool use_gpu = false;
     std::string view; // name of a camera preset, empty means the initial camera of the scene
     uint32 width = 1024;
@@ -46,7 +48,8 @@ public:
     explicit Benchmark(const BenchmarkConfig& config);
 
     void addFrameTime(double ms); // whole frame, called every frame
-    void addRenderTime(double ms); // only ray tracing, CPU gives it every frame, GPU when its timer result is ready
+    void addRenderTime(double ms, double sort_ms = 0.0); // only ray tracing, CPU gives it every frame, GPU when its timer result is ready.
+                                                         // sort_ms is the part of it spent sorting rays (CPU wavefront)
     bool isDone() const; // true when both frame and render times have all measured frames
 
     bool writeResult(const BLASStats& blas_stats, uint32 triangle_cnt, uint32 width, uint32 height,
@@ -58,6 +61,7 @@ private:
     uint32 render_times_skipped_ = 0;
     std::vector<double> frame_times_;
     std::vector<double> render_times_;
+    std::vector<double> sort_times_; // same frames as render_times_
 };
 
 #endif

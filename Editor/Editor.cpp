@@ -205,6 +205,8 @@ int main(int argc, char** argv) {
         gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
         gui_settings->simd_box_tests = benchmark_config.simd_box_tests;
         gui_settings->wavefront = benchmark_config.wavefront;
+        gui_settings->ray_sort = benchmark_config.ray_sort;
+        gui_settings->sort_camera_rays = benchmark_config.sort_camera_rays;
         gui_settings->use_gpu = benchmark_config.use_gpu;
         gui_settings->spp = benchmark_config.spp;
         max_bounces = benchmark_config.bounces;
@@ -254,6 +256,7 @@ int main(int argc, char** argv) {
 
     // Render times (only ray tracing, without UI and drawing to the screen), averaged over last 60 frames for the UI
     RollingAverage cpu_render_ms(60);
+    RollingAverage cpu_sort_ms(60); // part of the CPU render time spent sorting rays
     RollingAverage gpu_render_ms(60);
     std::unique_ptr<GpuTimer> gpu_timer;
 
@@ -576,9 +579,22 @@ int main(int argc, char** argv) {
                 gui_settings->wavefront = render_mode_index == 1;
             }
 
+            // Wavefront only: rays of every bounce sorted before tracing (camera rays only if chosen), sorting counts as render time
+            const char* ray_sorts[] = {"none", "octant", "Morton", "both"};
+            int32 ray_sort_index = static_cast<int32>(gui_settings->ray_sort);
+            if (!gui_settings->wavefront) ImGui::BeginDisabled();
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::Combo("ray sort", &ray_sort_index, ray_sorts, IM_ARRAYSIZE(ray_sorts))) {
+                gui_settings->ray_sort = static_cast<RaySort>(ray_sort_index);
+            }
+            ImGui::SameLine();
+            ImGui::Checkbox("sort camera rays", &gui_settings->sort_camera_rays);
+            if (!gui_settings->wavefront) ImGui::EndDisabled();
+
             if (ImGui::RadioButton("Draw tree", selected_option == 0)) {
                 selected_option = (selected_option == 0) ? -1 : 0;
             }
+            ImGui::SameLine();
             if (ImGui::RadioButton("Draw leaves", selected_option == 1)) {
                 selected_option = (selected_option == 1) ? -1 : 1;
             }
@@ -676,6 +692,9 @@ int main(int argc, char** argv) {
             ImGui::Text("FPS: %.1f", io.Framerate);
             ImGui::Text("Frame time: %.2f ms", 1000.0f / io.Framerate); // whole frame, limited by vsync
             if (gui_settings->use_gpu) ImGui::Text("GPU render time: %.2f ms", gpu_render_ms.average());
+            else if (gui_settings->wavefront && gui_settings->ray_sort != RaySort::NONE) {
+                ImGui::Text("CPU render time: %.2f ms (sort %.2f ms)", cpu_render_ms.average(), cpu_sort_ms.average());
+            }
             else ImGui::Text("CPU render time: %.2f ms", cpu_render_ms.average());
             ImGui::Text("Triangle count: %u", statistics->triangle_cnt);
             ImGui::Text("RTMeshes count: %u", statistics->rt_mesh_cnt);
@@ -760,7 +779,8 @@ int main(int argc, char** argv) {
                 traversal_counted = true;
             }
             cpu_render_ms.add(render_time.count());
-            if (benchmark) benchmark->addRenderTime(render_time.count());
+            cpu_sort_ms.add(cam.getSortTime());
+            if (benchmark) benchmark->addRenderTime(render_time.count(), cam.getSortTime());
 
             // Filling image_data
             image_data.resize(display_w * display_h * 3);
