@@ -89,6 +89,9 @@ private:
 		std::vector<WideBLASNodePtr<8>> bvh8_ptr_nodes;
 	};
 	std::unordered_map<MeshHandle, BVHInfo> bvh_info_;
+	// Index order before the first build. The build reorders the indices, so a rebuild starts from this order again,
+	// otherwise the same settings could give a slightly different tree after every rebuild
+	std::unordered_map<MeshHandle, std::vector<uint32>> original_indices_;
 
 	std::vector<TLASNode> tlas_nodes_;
 

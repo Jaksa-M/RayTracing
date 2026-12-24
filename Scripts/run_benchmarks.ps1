@@ -16,7 +16,10 @@
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -Widths 4,8 -NodeLayouts aos,soa -BoxTests scalar,simd
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -RenderModes pixel,wavefront
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -RenderModes wavefront -RaySorts none,octant,morton,both -SortCameraRays off,on
+#   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -Devices cpu -RenderModes wavefront -RaySorts none,octant,morton,both -Compare ray-sort
 #   powershell -ExecutionPolicy Bypass -File Scripts\run_benchmarks.ps1 -DryRun
+# -Compare measures all values of one setting in one Editor process, in turns (CPU only), because the CPU speed of separate
+# processes can differ by more than the effect that is measured. Frames are split into -Rounds turns per value.
 param(
     [int]$Repeats = 5,
     [int]$Frames = 100,
@@ -40,6 +43,9 @@ param(
     [string[]]$RenderModes = @("pixel"), # "wavefront" traces one bounce of all pixels at a time instead of whole pixel paths (CPU only)
     [string[]]$RaySorts = @("none"),     # wavefront only: rays of every bounce sorted by octant of direction, Morton code of origin, or both
     [string[]]$SortCameraRays = @("off"), # wavefront with sorting only: "on" sorts the camera rays too
+    [string]$Compare = "",     # setting measured in one process (CPU runs only): method, bvh-width, max-leaf, nearest-first, skip-behind-hit,
+                               # node-layout, node-align, leaf-triangles, node-order, box-test, render-mode, ray-sort, sort-camera-rays
+    [int]$Rounds = 5,          # with -Compare: turns per value, Frames must be a multiple of it
     [string[]]$Scenes = @(),   # names from the $scene_list below, empty means all
     [int]$MaxAttempts = 3,     # a failed run (crash, error) is started again, at most this many times in total
     [int]$TimeoutMinutes = 30, # a run that takes longer is stopped and counts as failed
@@ -103,6 +109,16 @@ foreach ($b in $BoxTests) { if ($b -notin @("scalar", "simd")) { $problems += "U
 foreach ($m in $RenderModes) { if ($m -notin @("pixel", "wavefront")) { $problems += "Unknown render mode '$m' (pixel, wavefront)" } }
 foreach ($s in $RaySorts) { if ($s -notin @("none", "octant", "morton", "both")) { $problems += "Unknown ray sort '$s' (none, octant, morton, both)" } }
 foreach ($c in $SortCameraRays) { if ($c -notin @("off", "on")) { $problems += "Unknown sort camera rays value '$c' (off, on)" } }
+
+# -Compare setting -> field of a run in the list below
+$compare_fields = [ordered]@{ "method" = "Method"; "bvh-width" = "Width"; "max-leaf" = "Leaf"; "nearest-first" = "Nearest"; "skip-behind-hit" = "Skip";
+                              "node-layout" = "Layout"; "node-align" = "Align"; "leaf-triangles" = "LeafTriangles"; "node-order" = "Order";
+                              "box-test" = "BoxTest"; "render-mode" = "RenderMode"; "ray-sort" = "RaySort"; "sort-camera-rays" = "SortCamera" }
+if ($Compare -ne "") {
+    if (-not $compare_fields.Contains($Compare)) { $problems += "Unknown compare setting '$Compare' (" + ($compare_fields.Keys -join ", ") + ")" }
+    if ($Rounds -lt 1 -or $Frames % $Rounds -ne 0) { $problems += "Frames ($Frames) must be a multiple of Rounds ($Rounds)" }
+    if ($Warmup -lt 1) { $problems += "Compare needs at least 1 warmup frame" }
+}
 
 # Leaf rules: "off" once with node cost 1, "on" once for every node cost
 $leaf_rules = @()
@@ -201,6 +217,27 @@ for ($r = 1; $r -le $Repeats; $r++) {
     }
 }
 
+# -Compare: CPU runs that differ only in the compared setting become one run that measures all its values in turns
+if ($Compare -ne "") {
+    $field = $compare_fields[$Compare]
+    $key_fields = @("Repeat", "Method", "Device", "Width", "Leaf", "Adaptive", "Cost", "Nearest", "Skip", "Layout", "Align", "LeafTriangles",
+                    "Order", "BoxTest", "RenderMode", "RaySort", "SortCamera", "View") | Where-Object { $_ -ne $field }
+    $grouped = @()
+    $groups = @{} # key -> run in $grouped
+    foreach ($run in $runs) {
+        if ($run.Device -ne "cpu") { $grouped += $run; continue } # GPU times are stable between processes, so GPU runs stay separate
+        $key = $run.Scene.Name + "|" + (($key_fields | ForEach-Object { $run.$_ }) -join "|")
+        if ($groups.ContainsKey($key)) { $groups[$key].CompareValues += $run.$field }
+        else {
+            $first = $run.PSObject.Copy()
+            $first | Add-Member -NotePropertyName CompareValues -NotePropertyValue @($run.$field)
+            $groups[$key] = $first
+            $grouped += $first
+        }
+    }
+    $runs = $grouped
+}
+
 function Get-RunLabel($run) {
     $view_name = if ($run.View -eq "") { "initial" } else { $run.View }
     $adaptive = if ($run.Adaptive -eq "on") { " adaptive cost$($run.Cost)" } else { "" }
@@ -213,11 +250,19 @@ function Get-RunLabel($run) {
     $simd = if ($run.BoxTest -eq "simd") { " simd" } else { "" }
     $wave = if ($run.RenderMode -eq "wavefront") { " wavefront" } else { "" }
     if ($run.RaySort -ne "none") { $wave += " sort-$($run.RaySort)" + $(if ($run.SortCamera -eq "on") { "+camera" } else { "" }) }
-    return "{0} {1} {2} bvh{3} leaf{4}{5}{6}{7}{8}{9}{10}{11}{12}{13} {14} repeat {15}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive,
+    $label = "{0} {1} {2} bvh{3} leaf{4}{5}{6}{7}{8}{9}{10}{11}{12}{13} {14} repeat {15}" -f $run.Scene.Name, $run.Method, $run.Device, $run.Width, $run.Leaf, $adaptive,
                                                                                               $nearest, $skip, $layout, $align, $packed, $order, $simd, $wave, $view_name, $run.Repeat
+    if ($run.PSObject.Properties["CompareValues"]) { $label += " compare $Compare " + ($run.CompareValues -join "/") } # other fields show the first value
+    return $label
+}
+
+function Get-RowCount($run) {
+    if ($run.PSObject.Properties["CompareValues"]) { return $run.CompareValues.Count }
+    return 1
 }
 
 Write-Host "Benchmark: $($runs.Count) runs, $Frames frames (+$Warmup warmup), ${Width}x${Height}, $Bounces bounces"
+if ($Compare -ne "") { Write-Host "Compare: $Compare in one process (CPU), $Rounds rounds of $($Frames / $Rounds) frames (+$Warmup warmup) per value" }
 Write-Host "Results: $Out"
 if ($DryRun) {
     for ($i = 0; $i -lt $runs.Count; $i++) { Write-Host ("[{0}/{1}] {2}" -f ($i + 1), $runs.Count, (Get-RunLabel $runs[$i])) }
@@ -245,6 +290,8 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
                  " --box-test $($run.BoxTest) --render-mode $($run.RenderMode) --ray-sort $($run.RaySort) --sort-camera-rays $($run.SortCamera)" +
                  " --warmup $Warmup --frames $Frames --out `"$Out`""
     if ($run.View -ne "") { $arguments += " --view `"$($run.View)`"" }
+    if ($run.PSObject.Properties["CompareValues"]) { $arguments += " --compare $Compare=$($run.CompareValues -join ',') --rounds $Rounds" }
+    $rows = Get-RowCount $run
 
     $ok = $false
     for ($attempt = 1; $attempt -le $MaxAttempts -and -not $ok; $attempt++) {
@@ -262,12 +309,15 @@ for ($i = 0; $i -lt $runs.Count; $i++) {
             $result = "timeout after $TimeoutMinutes min"
         }
 
-        # Success means the Editor wrote its row (even if it crashed afterwards while closing)
-        if ((Get-LineCount $Out) -gt $lines_before) {
+        # Success means the Editor wrote its rows (even if it crashed afterwards while closing)
+        $new_rows = (Get-LineCount $Out) - $lines_before
+        if ($lines_before -eq 0 -and $new_rows -gt 0) { $new_rows-- } # header of a new file
+        if ($new_rows -ge $rows) {
             $ok = $true
             Write-Host ("ok ({0:N0} s)" -f $run_time.Elapsed.TotalSeconds) -ForegroundColor Green
         } else {
             Write-Host "FAILED ($result), log: $log.err.txt" -ForegroundColor Red
+            if ($new_rows -gt 0) { Write-Host "  $new_rows of $rows rows were written before it failed, remove them from the CSV" -ForegroundColor Yellow }
         }
     }
     if (-not $ok) { $failed += $label }

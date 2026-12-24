@@ -186,30 +186,43 @@ int main(int argc, char** argv) {
 
     loadPresetsFromFile(camera_file, camera_presets);
 
+    // Benchmark settings, also used when --compare switches to the next value.
+    // Returns true if the BVH has to be built again (a changed BVH technique is built again by the scene itself)
+    auto applyBenchmarkSettings = [&](const BenchmarkConfig& config) {
+        bool rebuild = gui_settings->max_leaf_triangles != config.max_leaf_triangles ||
+                       gui_settings->adaptive_leaves != config.adaptive_leaves ||
+                       gui_settings->sah_traversal_cost != config.traversal_cost ||
+                       gui_settings->node_order != config.node_order ||
+                       gui_settings->align_nodes != config.align_nodes ||
+                       (gui_settings->node_layout == NodeLayout::AOS_POINTERS) != (config.node_layout == NodeLayout::AOS_POINTERS);
+        chosen_technique_index = config.technique;
+        gui_settings->BVH_technique = config.technique;
+        gui_settings->bvh_width = config.bvh_width;
+        gui_settings->max_leaf_triangles = config.max_leaf_triangles;
+        gui_settings->adaptive_leaves = config.adaptive_leaves;
+        gui_settings->sah_traversal_cost = config.traversal_cost;
+        gui_settings->nearest_first = config.nearest_first;
+        gui_settings->skip_behind_hit = config.skip_behind_hit;
+        gui_settings->node_layout = config.node_layout;
+        gui_settings->node_order = config.node_order;
+        gui_settings->align_nodes = config.align_nodes;
+        gui_settings->packed_leaf_triangles = config.packed_leaf_triangles;
+        gui_settings->simd_box_tests = config.simd_box_tests;
+        gui_settings->wavefront = config.wavefront;
+        gui_settings->ray_sort = config.ray_sort;
+        gui_settings->sort_camera_rays = config.sort_camera_rays;
+        gui_settings->use_gpu = config.use_gpu;
+        gui_settings->spp = config.spp;
+        max_bounces = config.bounces;
+        return rebuild;
+    };
+
     // Benchmark overrides the defaults above (before the GPU setup below, because it depends on use_gpu)
     std::unique_ptr<Benchmark> benchmark;
     if (benchmark_config.enabled) {
         benchmark = std::make_unique<Benchmark>(benchmark_config);
         selected_scene_index = SceneType::OBJ_SINGLE_MESH;
-        chosen_technique_index = benchmark_config.technique;
-        gui_settings->BVH_technique = benchmark_config.technique;
-        gui_settings->bvh_width = benchmark_config.bvh_width;
-        gui_settings->max_leaf_triangles = benchmark_config.max_leaf_triangles;
-        gui_settings->adaptive_leaves = benchmark_config.adaptive_leaves;
-        gui_settings->sah_traversal_cost = benchmark_config.traversal_cost;
-        gui_settings->nearest_first = benchmark_config.nearest_first;
-        gui_settings->skip_behind_hit = benchmark_config.skip_behind_hit;
-        gui_settings->node_layout = benchmark_config.node_layout;
-        gui_settings->node_order = benchmark_config.node_order;
-        gui_settings->align_nodes = benchmark_config.align_nodes;
-        gui_settings->packed_leaf_triangles = benchmark_config.packed_leaf_triangles;
-        gui_settings->simd_box_tests = benchmark_config.simd_box_tests;
-        gui_settings->wavefront = benchmark_config.wavefront;
-        gui_settings->ray_sort = benchmark_config.ray_sort;
-        gui_settings->sort_camera_rays = benchmark_config.sort_camera_rays;
-        gui_settings->use_gpu = benchmark_config.use_gpu;
-        gui_settings->spp = benchmark_config.spp;
-        max_bounces = benchmark_config.bounces;
+        applyBenchmarkSettings(benchmark->config()); // first value with --compare (scene isn't loaded yet, so nothing to build again)
         trace_percentage = 1.0f; // CPU traces every pixel, same as GPU
     }
     // GPU traverses only our own BVH, so tinybvh can be used only with CPU rendering
@@ -745,7 +758,14 @@ int main(int argc, char** argv) {
         int32 display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
-        
+
+        // Benchmark --compare: next value is set before this frame is rendered (its first frames are warmup),
+        // and frames start again, so all values trace the same random paths (wavefront; per pixel paths are not seeded per frame)
+        if (benchmark && benchmark->takeNewTurn()) {
+            if (applyBenchmarkSettings(benchmark->config())) active_scene->rebuildBVH();
+            active_scene->getActiveCamera().restartFrames();
+        }
+
         active_scene->context.settings->trace_percentage = trace_percentage;
         active_scene->context.settings->max_bounces = max_bounces;
         active_scene->context.settings->environment_light = environment_light;
@@ -953,7 +973,8 @@ int main(int argc, char** argv) {
         if (benchmark && benchmark->isDone() && traversal_counted && exit_code == 0) {
             if (!benchmark->writeResult(bvh_manager->getBLASStats(), statistics->triangle_cnt, display_w, display_h,
                                         last_traversal_counts)) exit_code = 1;
-            glfwSetWindowShouldClose(window, GLFW_TRUE);
+            if (exit_code == 0 && benchmark->nextResult()) traversal_counted = false; // --compare: next value gets its own counting frame and row
+            else glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
     }
     // Cleanup

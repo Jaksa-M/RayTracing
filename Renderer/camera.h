@@ -64,6 +64,7 @@ public:
     void initialize();
 
     double getSortTime() const; // ms spent sorting rays in the last frame (wavefront with ray sorting only)
+    void restartFrames(); // next frames use the same random paths as the first frames again (wavefront only)
 
 private:
     std::string name_;

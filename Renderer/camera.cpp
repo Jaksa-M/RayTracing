@@ -301,6 +301,8 @@ void Camera::radixSortKeys(uint32 key_bits) {
 
 double Camera::getSortTime() const { return sort_ms_; }
 
+void Camera::restartFrames() { frame_index_ = 0; }
+
 // Wavefront render: first the camera rays of all pixels, then all rays of bounce 1, bounce 2 and so on.
 // Gives the same result as ray_color: light = emission + attenuation * (light of the next ray)
 void Camera::renderWavefront(const HittableList& world, std::vector<vec4>& image_data_acc) {
