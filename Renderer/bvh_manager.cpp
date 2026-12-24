@@ -264,6 +264,7 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
     if (auto it = bvh_info_.find(mesh_handle); it == bvh_info_.end()) {
         std::span<const float> vertices = mesh_buf_manager->getAttribute(mesh_handle, AttributeType::Position);
         std::span<uint32> indices = mesh_buf_manager->getIndices(mesh_handle);
+        original_indices_.try_emplace(mesh_handle, indices.begin(), indices.end()); // kept only from the first build
 
         std::vector<Triangle> triangles;
         std::vector<uint32> triangle_indices;
@@ -352,6 +353,10 @@ void BVHManager::buildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_
 void BVHManager::rebuildBLAS(MeshBufferManager* mesh_buf_manager, MeshHandle mesh_handle) {
     // buildBLAS skips meshes that already have a BLAS, so the old one is removed first
     bvh_info_.erase(mesh_handle);
+    if (auto it = original_indices_.find(mesh_handle); it != original_indices_.end()) {
+        std::span<uint32> indices = mesh_buf_manager->getIndices(mesh_handle);
+        std::copy(it->second.begin(), it->second.end(), indices.begin());
+    }
     buildBLAS(mesh_buf_manager, mesh_handle);
 }
 
@@ -443,6 +448,7 @@ void BVHManager::resetBLASStats() {
 
 void BVHManager::clear() {
     bvh_info_.clear();
+    original_indices_.clear();
     std::vector<TLASNode>().swap(tlas_nodes_); // swap frees the memory
 }
 
